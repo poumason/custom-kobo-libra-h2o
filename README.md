@@ -7,7 +7,7 @@
 
 ```
 Apple 行事曆 (iCloud 公開 .ics) ─┐
-Open-Meteo 天氣 API ─────────────┼─> render.py ─> dashboard.png + dashboard.raw.gz   (每 10 分鐘)
+Open-Meteo 天氣 API ─────────────┼─> render.py ─> dashboard.png + dashboard.raw.gz   (每 2 分鐘，有變才更新)
 photos/ 照片 ─────────────────────┴─> photos.py ─> photos/*.png + *.raw.gz + index.txt
                                        └─ python http.server :8080
                     樹莓派 ▲
@@ -90,7 +90,7 @@ bash rpi/install.sh
 
 | 服務 | 作用 |
 |---|---|
-| `kobo-dashboard-render.timer` | 每 10 分鐘跑 `render.py` + `photos.py` |
+| `kobo-dashboard-render.timer` | 每 2 分鐘跑 `render.py` + `photos.py`；看板內容沒變就不覆寫，最多每 `refresh_minutes`（預設 30）分鐘強制更新一次 |
 | `kobo-dashboard-http.service` | 在 8080 埠提供 `out/` 資料夾 |
 
 裝完用瀏覽器打開 `http://<樹莓派IP>:8080/dashboard.png`，應該看到假資料的預覽圖。
@@ -127,7 +127,7 @@ journalctl -u kobo-dashboard-render -n 5 --no-pager    # 不能有 weather error
 
 ### 4. 放照片
 
-把照片放進 `~/kobo-dashboard/photos/`（可以有子資料夾，iPhone 的 HEIC 也可以），最多 10 分鐘後自動轉好：
+把照片放進 `~/kobo-dashboard/photos/`（可以有子資料夾，iPhone 的 HEIC 也可以），最多 2 分鐘後自動轉好：
 
 ```bash
 scp ~/Pictures/*.jpg <使用者>@<樹莓派IP>:~/kobo-dashboard/photos/
@@ -199,7 +199,7 @@ find $K/.kobo $K/.adds -name '._*' -delete
 | 翻頁鍵「下一頁」 | 看板 → 照片1 → 照片2 → … → 看板 |
 | 翻頁鍵「上一頁」 | 反方向 |
 | 停在照片 | 每 5 分鐘自動換下一張（只在照片之間輪播） |
-| 停在看板 | 每 10 分鐘更新 |
+| 停在看板 | 每 2 分鐘檢查，有新行程/天氣才重畫（新行程約 2～4 分鐘內出現，另加 iCloud 本身的延遲） |
 | 碰到螢幕 | Kobo 原本介面會蓋上來，按翻頁鍵就回來 |
 | NickelMenu →「停止看板」 | 回到主畫面，可以正常看書 |
 
@@ -208,7 +208,8 @@ find $K/.kobo $K/.adds -name '._*' -delete
 | 變數 | 預設 | 說明 |
 |---|---|---|
 | `URL_BASE` | — | 樹莓派位址（安裝腳本會填） |
-| `DASH_INTERVAL` | 600 | 看板重抓間隔（秒） |
+| `DASH_INTERVAL` | 120 | 看板檢查間隔（秒）；內容沒變不會重畫 |
+| `REDRAW_INTERVAL` | 1800 | 沒變也強制重畫的間隔（秒），蓋掉 Kobo 介面殘影 |
 | `PHOTO_INTERVAL` | 300 | 照片自動換張間隔；`0` = 只用按鍵 |
 | `KEY_NEXT` / `KEY_PREV` | 194 / 193 | 翻頁鍵代碼 |
 

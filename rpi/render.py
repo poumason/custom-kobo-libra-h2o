@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("DASH_CONFIG", os.path.join(HERE, "config.json"))
@@ -37,6 +37,7 @@ WMO = {
 }
 
 BLACK, DARK, MID, LIGHT, WHITE = 0, 0x44, 0x88, 0xCC, 0xFF
+FOOTER_H = 70  # 頁尾 (更新時間) 高度
 
 
 # ---------------------------------------------------------------- data
@@ -270,7 +271,7 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
     y += 28
 
     # ---- 行事曆
-    footer_y = H - 70
+    footer_y = H - FOOTER_H
     if cal_err:
         d.text((M, y), fit(f"行事曆取得失敗：{cal_err}", F(36), W - 2 * M), font=F(36), fill=DARK)
     elif not events:
@@ -315,6 +316,19 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
 
 # ---------------------------------------------------------------- main
 
+def same_content(img, path, footer_y):
+    """跟上一張比，頁尾以上 (footer_y 之前) 是否完全一樣"""
+    try:
+        with Image.open(path) as old:
+            old = old.convert("L")
+    except (OSError, ValueError):
+        return False
+    if old.size != img.size:
+        return False
+    box = (0, 0, img.width, footer_y)
+    return ImageChops.difference(old.crop(box), img.crop(box)).getbbox() is None
+
+
 def main():
     cfg = json.load(open(CONFIG_PATH, encoding="utf-8"))
     tz = ZoneInfo(cfg.get("timezone", "Asia/Taipei"))
@@ -337,12 +351,21 @@ def main():
     img = render(cfg, weather, events or [], now, weather_err, cal_err)
     out = cfg.get("output", os.path.join(HERE, "out", "dashboard.png"))
     os.makedirs(os.path.dirname(out), exist_ok=True)
+    # 內容 (頁尾的更新時間以外) 沒變就不覆寫，Kobo 會以為沒更新而不重畫、不閃屏。
+    # 但至少每 refresh_minutes 分鐘還是覆寫一次，讓頁尾時間不會停太久。
+    max_age = cfg.get("refresh_minutes", 30) * 60
+    raw_path = os.path.splitext(out)[0] + ".raw.gz"
+    if ("--force" not in sys.argv and os.path.exists(raw_path)
+            and dt.datetime.now().timestamp() - os.path.getmtime(out) < max_age
+            and same_content(img, out, cfg.get("height", 1680) - FOOTER_H)):
+        print(f"unchanged {out}")
+        return
     tmp = out + ".tmp"
     img.save(tmp, format="PNG")
     os.replace(tmp, out)  # 原子替換，Kobo 不會抓到寫一半的檔
     # Kobo 用的原始 framebuffer 版本 (dashboard.raw.gz)
     from fbraw import write_raw_gz
-    write_raw_gz(img, os.path.splitext(out)[0] + ".raw.gz", cfg.get("fb_line_length", 5120))
+    write_raw_gz(img, raw_path, cfg.get("fb_line_length", 5120))
     print(f"wrote {out}" + (f" (weather error: {weather_err})" if weather_err else "")
           + (f" (calendar error: {cal_err})" if cal_err else ""))
 

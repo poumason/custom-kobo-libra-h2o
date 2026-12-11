@@ -1,9 +1,9 @@
 [Unit]
-Description=Render Kobo dashboard every 10 minutes
+Description=Render Kobo dashboard every 2 minutes
 
 [Timer]
 OnBootSec=1min
-OnCalendar=*:0/10
+OnCalendar=*:0/2
 Persistent=true
 
 [Install]
