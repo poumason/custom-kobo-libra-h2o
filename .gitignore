@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- kobo dashboard ----
+# 個人設定（含 iCloud 行事曆公開連結），不要 commit
+rpi/config.json
+config.json
+out/
+photos/
+*.raw.gz
+.DS_Store
+._*

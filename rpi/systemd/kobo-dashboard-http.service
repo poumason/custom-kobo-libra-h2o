@@ -1,0 +1,11 @@
+[Unit]
+Description=Serve Kobo dashboard PNG on port 8080
+After=network-online.target
+
+[Service]
+User=pi
+ExecStart=/usr/bin/python3 -m http.server 8080 --directory /home/pi/kobo-dashboard/out
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

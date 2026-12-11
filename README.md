@@ -1,0 +1,298 @@
+# custom-kobo-libra-h2o
+
+把 **Kobo Libra H2O** 變成「天氣 + Apple 行事曆看板」和電子相框。
+樹莓派負責抓資料、畫圖；Kobo 只負責定時抓圖、顯示，用側邊翻頁鍵在看板和照片之間切換。不需要 Home Assistant。
+
+<img src="docs/preview-mock.png" width="360" alt="看板預覽（假資料）">
+
+```
+Apple 行事曆 (iCloud 公開 .ics) ─┐
+Open-Meteo 天氣 API ─────────────┼─> render.py ─> dashboard.png + dashboard.raw.gz   (每 10 分鐘)
+photos/ 照片 ─────────────────────┴─> photos.py ─> photos/*.png + *.raw.gz + index.txt
+                                       └─ python http.server :8080
+                    樹莓派 ▲
+                           │ wget (Wi-Fi)
+Kobo: NickelMenu → run.sh ─┴─> gunzip > /dev/fb0 → fbink 刷新畫面
+                 └─ 翻頁鍵：看板 ⇄ 照片1 ⇄ 照片2 …
+```
+
+## 目錄
+
+| 路徑 | 說明 |
+|---|---|
+| `rpi/install.sh` | 樹莓派一鍵安裝（套件、venv、systemd） |
+| `rpi/render.py` | 天氣 + 行事曆畫成 1264×1680 灰階圖 |
+| `rpi/photos.py` | 照片轉正、裁切、16 階灰抖動 |
+| `rpi/fbraw.py` | 把圖片轉成 Kobo framebuffer 原始格式 |
+| `rpi/config.example.json` | 設定範例 |
+| `rpi/systemd/` | 定時重畫 + HTTP 服務 |
+| `kobo/install-kobo.sh` | 在 Mac 上把看板裝進 Kobo（含備份、NickelMenu、KOReader） |
+| `kobo/dashboard/` | Kobo 端腳本：`run.sh` 主程式、`stop.sh`、`diag.sh`、`fbtest.sh`、`keytest.sh` |
+| `kobo/nm/dashboard` | NickelMenu 選單設定 |
+
+## 需要的東西
+
+- Kobo Libra H2O，韌體 **4.x**（測試環境 4.38）。NickelMenu 不支援 5.x。
+- Raspberry Pi（測試環境 Pi 3 Model B），2.5A 以上電源
+- Mac（Kobo 安裝腳本也可在 Linux 上跑）
+- 一個 iCloud 行事曆的「公開行事曆」連結
+
+---
+
+## 一、樹莓派
+
+### 1. 安裝系統
+
+用 **Raspberry Pi Imager**（請先更新到最新版）：
+
+- 裝置：Raspberry Pi 3
+- 系統：Raspberry Pi OS (other) → **Raspberry Pi OS Lite (64-bit)**
+- 「編輯設定」一定要設：
+  - 主機名稱、使用者名稱、密碼（建議先只用英文加數字，之後再用 `passwd` 改）
+  - Wi-Fi：**Pi 3B 只支援 2.4GHz**，國家選 `TW`
+  - 時區 `Asia/Taipei`、鍵盤 `us`
+  - 服務分頁：啟用 SSH（密碼登入）
+
+燒錄完、**插回樹莓派之前**，打開 SD 卡的 `bootfs`：
+- `user-data` 裡要看得到你的使用者名稱（`users:` → `name:`）
+- `network-config` 裡要看得到你的 Wi-Fi 名稱
+
+第一次開機請等 **3～5 分鐘**再登入（系統會套用設定、可能重開一次）。
+
+> **登入一直 `Login incorrect`？**
+> - 帳號是你在 Imager 設定的名字（看 `user-data` 的 `name:`），新版系統**沒有預設的 `pi` / `raspberry`**
+> - 太早登入：帳號還沒建立，等幾分鐘或重開機
+> - 鍵盤配置不同，符號打錯：在 `login:` 那行先打一次密碼看實際字元
+> - 還沒開過機的話，可以直接換掉 `user-data` 裡的密碼：`openssl passwd -6 '新密碼'`，把結果貼到 `passwd:`
+
+> **出現 `hwmon: undervoltage detected`、IP 只有 `127.0.0.1`？**
+> 電源不足，Wi-Fi 最先出問題。換 5V/2.5A 以上電源、短粗的線；`vcgencmd get_throttled` 要是 `0x0`。
+> Wi-Fi 沒連上可用 `rfkill list`、`nmcli dev wifi list`、`sudo nmcli dev wifi connect "SSID" password "密碼"` 排查。
+
+連上之後：
+
+```bash
+sudo apt update && sudo apt full-upgrade -y
+sudo apt install -y git
+```
+
+建議在路由器幫樹莓派設**固定 IP**，Kobo 是用 IP 連它的。
+
+### 2. 安裝看板伺服器
+
+```bash
+git clone -b dev https://github.com/poumason/custom-kobo-libra-h2o.git
+cd custom-kobo-libra-h2o
+bash rpi/install.sh
+```
+
+會安裝到 `~/kobo-dashboard`，並設定兩個 systemd 服務：
+
+| 服務 | 作用 |
+|---|---|
+| `kobo-dashboard-render.timer` | 每 10 分鐘跑 `render.py` + `photos.py` |
+| `kobo-dashboard-http.service` | 在 8080 埠提供 `out/` 資料夾 |
+
+裝完用瀏覽器打開 `http://<樹莓派IP>:8080/dashboard.png`，應該看到假資料的預覽圖。
+
+### 3. 設定天氣和行事曆
+
+**取得 Apple 行事曆連結**：iPhone「行事曆」→ 下方「行事曆」→ 要顯示的行事曆旁 ⓘ → 打開「公開行事曆」→ 分享連結（`webcal://…`）。每個行事曆各做一次。
+
+> ⚠️ 公開連結 = 知道網址的人都看得到。`config.json` 已列在 `.gitignore`，**不要 commit 它**。
+
+```bash
+nano ~/kobo-dashboard/config.json
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `location_name` / `latitude` / `longitude` | 地名與座標（Google 地圖右鍵第一行就是座標） |
+| `calendars` | `[{"name": "家庭", "url": "webcal://..."}]`，`name` 會顯示在行程右側 |
+| `days_ahead` | 顯示幾天內的行程（預設 7） |
+| `show_calendar_name` | 是否顯示 `[家庭]` 標籤 |
+| `photo_mode` | `fill` 裁切填滿 / `fit` 完整顯示加邊 |
+| `photo_background` | `fit` 模式的邊框顏色，0 黑、255 白 |
+| `photo_rotate_landscape` | 橫式照片轉 90° 填滿直式螢幕 |
+| `photo_shuffle` | 每天打亂照片順序 |
+| `photo_contrast` | 對比加強倍數，建議 1.1～1.3 |
+| `fb_line_length` | Kobo framebuffer 每行 bytes，Libra H2O 是 5120 |
+
+存檔後立即重畫並確認：
+
+```bash
+sudo systemctl start kobo-dashboard-render.service
+journalctl -u kobo-dashboard-render -n 5 --no-pager    # 不能有 weather error / calendar error
+```
+
+### 4. 放照片
+
+把照片放進 `~/kobo-dashboard/photos/`（可以有子資料夾，iPhone 的 HEIC 也可以），最多 10 分鐘後自動轉好：
+
+```bash
+scp ~/Pictures/*.jpg <使用者>@<樹莓派IP>:~/kobo-dashboard/photos/
+```
+
+照片會被：依 EXIF 轉正 → 裁成 1264×1680 → 灰階、拉對比 → Floyd–Steinberg 抖動成 16 階灰（電子紙的原生灰階數）。刪掉原始照片，輸出也會一起清掉。
+
+> iPhone 直接用「檔案」App 透過 Samba 存進樹莓派，測試時會顯示「唯讀」，暫時沒解決，見 [TODO](#todo)。
+
+---
+
+## 二、Kobo
+
+### 1. 前置確認
+
+- 已完成開機設定、能進主畫面
+- 「設定 → Wi-Fi」連過家裡的網路（要跟樹莓派同網段）
+- 「設定 → 裝置資訊」韌體是 **4.x**
+
+### 2. 用安裝腳本（Mac）
+
+Kobo 用 USB 接上 Mac，在 Kobo 上按「連線」，然後：
+
+```bash
+git clone -b dev https://github.com/poumason/custom-kobo-libra-h2o.git
+cd custom-kobo-libra-h2o
+bash kobo/install-kobo.sh <樹莓派IP>
+```
+
+腳本會依序：
+1. 檢查韌體（5.x 直接停止）
+2. 備份整個 Kobo 到 `~/kobo-backup-日期`（`--no-backup` 可跳過）
+3. 沒有 NickelMenu 就下載 `KoboRoot.tgz` 放進 `.kobo/`
+4. 沒有 fbink 就下載 KOReader 放進 `.adds/koreader/`（使用它附的 fbink）
+5. 複製看板腳本、NickelMenu 選單，把 `run.sh` 裡的 IP 換成你的
+6. 從 Mac 試連樹莓派、清掉 Mac 產生的 `._*` 檔
+
+接著：
+1. Finder 退出 KOBOeReader、拔線
+2. Kobo 自動安裝 NickelMenu 並重開；如果原本就有 NickelMenu，請**手動重開機**
+3. 設定 → 節能與隱私：**自動休眠、自動關機都設「永不」**，並插著電
+4. NickelMenu →「看板診斷」：確認 `fbink OK`、有 IP、`wget OK`
+5. NickelMenu →「天氣行事曆看板」
+
+<details>
+<summary>手動安裝（不用腳本）</summary>
+
+```bash
+K=/Volumes/KOBOeReader
+# 備份（Spotlight 資料夾讀不到是正常的，排除掉）
+rsync -a --exclude='.Spotlight-V100' --exclude='.fseventsd' --exclude='.Trashes' $K/ ~/kobo-backup/
+# NickelMenu（用 curl，Safari 會把 .tgz 自動解成 .tar）
+curl -L -o /tmp/KoboRoot.tgz https://github.com/pgaskin/NickelMenu/releases/latest/download/KoboRoot.tgz
+cp /tmp/KoboRoot.tgz $K/.kobo/
+# KOReader：從 releases 下載 koreader-kobo*.zip，把裡面的 koreader/ 放到 $K/.adds/
+# 看板
+mkdir -p $K/.adds/dashboard $K/.adds/nm
+cp kobo/dashboard/*.sh $K/.adds/dashboard/
+cp kobo/nm/dashboard $K/.adds/nm/
+nano $K/.adds/dashboard/run.sh          # 改 URL_BASE；不要用「文字編輯」App，會把引號變成彎引號
+find $K/.kobo $K/.adds -name '._*' -delete
+```
+</details>
+
+### 3. 使用
+
+| 操作 | 結果 |
+|---|---|
+| 翻頁鍵「下一頁」 | 看板 → 照片1 → 照片2 → … → 看板 |
+| 翻頁鍵「上一頁」 | 反方向 |
+| 停在照片 | 每 5 分鐘自動換下一張（只在照片之間輪播） |
+| 停在看板 | 每 10 分鐘更新 |
+| 碰到螢幕 | Kobo 原本介面會蓋上來，按翻頁鍵就回來 |
+| NickelMenu →「停止看板」 | 回到主畫面，可以正常看書 |
+
+`kobo/dashboard/run.sh` 開頭可調整：
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `URL_BASE` | — | 樹莓派位址（安裝腳本會填） |
+| `DASH_INTERVAL` | 600 | 看板重抓間隔（秒） |
+| `PHOTO_INTERVAL` | 300 | 照片自動換張間隔；`0` = 只用按鍵 |
+| `KEY_NEXT` / `KEY_PREV` | 194 / 193 | 翻頁鍵代碼 |
+
+### NickelMenu 選單
+
+| 項目 | 用途 |
+|---|---|
+| 天氣行事曆看板 | 開 Wi-Fi 並啟動 `run.sh` |
+| 停止看板 | 停止並回主畫面 |
+| 看板診斷 | 直接在螢幕上顯示 URL / fbink / IP / 下載測試 / 執行狀態 |
+| 看板顯示測試 | 抓一次看板並寫進螢幕，詳細記錄在 `.adds/dashboard/fbink.txt` |
+| 看板按鍵測試(20秒) | 記錄按鍵代碼到 `.adds/dashboard/keys.log` |
+
+---
+
+## 運作原理
+
+**為什麼不用 `fbink -g` 顯示 PNG？**
+KOReader 附的 fbink 是精簡版，會出現 `Image support is disabled in this FBInk build!`。
+所以改由樹莓派直接產生 framebuffer 原始資料：Libra H2O 是 1264×1680、32bpp BGRA、每行 5120 bytes（= 1280 px，右側 16 px 補白）。
+Kobo 端只做：
+
+```sh
+gunzip -c dashboard.raw.gz > /dev/fb0
+fbink -q -f -s top=0,left=0,width=1264,height=1680     # 只刷新，不畫圖
+```
+
+灰階圖 B=G=R，不必處理通道順序；看板壓縮後約 120KB，照片約 300KB。
+換成其他 Kobo 機型時，用「看板顯示測試」產生的 `fbink.txt` 查 `Variable fb info` 和 `line length`，調整 `config.json` 的 `fb_line_length` 與 `run.sh` 的 `SCREEN_W` / `SCREEN_H`，以及 `render.py` / `photos.py` 的 `width` / `height`。
+
+**翻頁鍵怎麼讀？**
+`run.sh` 從 `/proc/bus/input/devices` 找出非觸控的輸入裝置，每個裝置一個背景迴圈用 `dd bs=16 count=1 | od -tu2` 讀 32-bit `input_event`（type / code / value），只處理 `EV_KEY` 按下事件，寫入命令檔後 `kill` 主迴圈的 `sleep` 讓它立刻換頁。
+
+**樹莓派端**
+- 天氣：Open-Meteo（免費、不需 API key），WMO 天氣代碼對應中文與自繪圖示
+- 行事曆：`icalendar` + `recurring-ical-events`，正確處理重複行程與全天行程
+- 所有輸出都是先寫暫存檔再 `os.replace`，Kobo 不會抓到寫一半的檔案
+
+---
+
+## 疑難排解
+
+| 症狀 | 原因 / 處理 |
+|---|---|
+| 看板選單點了沒反應 | NickelMenu →「看板診斷」看哪一項失敗 |
+| `wget FAILED` | IP 錯、樹莓派服務沒跑、或路由器開了 AP 隔離 |
+| 下載成功但畫面不變 | 跑「看板顯示測試」，看 `fbink.txt` |
+| `invalid timeout` | NickelMenu `cmd_output` 上限 10000 ms |
+| 選單改了沒出現 | Kobo 重開機 |
+| 一陣子後不再更新 | 確認插電、自動休眠「永不」；Wi-Fi 被系統關掉時可能需要改用自己管理 Wi-Fi 的客戶端 |
+| 翻頁鍵沒反應 | 跑「看板按鍵測試」，把 `keys.log` 中 `type=1 … value=1` 的 code 填進 `KEY_NEXT` / `KEY_PREV` |
+| 中文變方塊 | 樹莓派沒裝 `fonts-noto-cjk` |
+| HEIC 照片被跳過 | `pillow-heif` 沒裝起來（32 位元系統常見） |
+| Mac `dot_clean` / `ditto` 出現 `.Spotlight-V100: Operation not permitted` | 正常，那是 Mac 自己的索引；用 `find … -name '._*' -delete` 代替，`sudo mdutil -i off /Volumes/KOBOeReader` 關閉索引 |
+| 腳本改壞了 | 用文字編輯 App 存檔會把 `"` 變成 `“”`；改用 `nano` 或 VS Code |
+
+查樹莓派紀錄：
+
+```bash
+journalctl -u kobo-dashboard-render -n 20 --no-pager
+journalctl -u kobo-dashboard-http -n 20 --no-pager
+systemctl list-timers | grep kobo
+```
+
+## 移除
+
+**Kobo**：刪除 `.adds/dashboard/`、`.adds/nm/dashboard`。要移除 NickelMenu，在 `.adds/nm/` 建一個名為 `uninstall` 的空檔案後重開機。
+**樹莓派**：
+
+```bash
+sudo systemctl disable --now kobo-dashboard-render.timer kobo-dashboard-http.service
+sudo rm /etc/systemd/system/kobo-dashboard-*
+rm -rf ~/kobo-dashboard
+```
+
+## TODO
+
+- [ ] iPhone 上傳照片：Samba + 「檔案」App 會顯示唯讀（已試 `fruit` VFS、`force user`、`map to guest = never`）。候選方案：樹莓派上做一個 `/upload` 網頁
+- [ ] 改用 CalDAV + App 專用密碼，取代公開行事曆連結
+- [ ] Kobo 睡眠 / Wi-Fi 管理，降低耗電（參考 trmnl-kobo 的作法）
+
+## 致謝
+
+- [NickelMenu](https://github.com/pgaskin/NickelMenu) — pgaskin
+- [FBInk](https://github.com/NiLuJe/FBInk) — NiLuJe
+- [KOReader](https://github.com/koreader/koreader)
+- [Open-Meteo](https://open-meteo.com/)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Render Kobo dashboard and convert photos
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pi
+WorkingDirectory=/home/pi/kobo-dashboard
+ExecStart=/home/pi/kobo-dashboard/.venv/bin/python /home/pi/kobo-dashboard/render.py
+ExecStart=/home/pi/kobo-dashboard/.venv/bin/python /home/pi/kobo-dashboard/photos.py

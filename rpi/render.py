@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""
+把天氣 (Open-Meteo) + Apple 行事曆 (iCloud 公開 .ics) 畫成一張灰階 PNG，
+給 Kobo Libra H2O (1264x1680 直式) 顯示。
+
+用法:
+    python3 render.py            # 讀 config.json，輸出到 config 裡的 output
+    python3 render.py --mock     # 不連網，用假資料畫一張測試圖
+"""
+import datetime as dt
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from zoneinfo import ZoneInfo
+
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.environ.get("DASH_CONFIG", os.path.join(HERE, "config.json"))
+
+WEEKDAYS = "一二三四五六日"
+
+# WMO weather code -> (中文描述, 圖示類別)
+WMO = {
+    0: ("晴", "sun"), 1: ("大致晴朗", "sun"), 2: ("多雲時晴", "partly"), 3: ("陰", "cloud"),
+    45: ("霧", "fog"), 48: ("霧", "fog"),
+    51: ("毛毛雨", "rain"), 53: ("毛毛雨", "rain"), 55: ("毛毛雨", "rain"),
+    56: ("凍毛毛雨", "rain"), 57: ("凍毛毛雨", "rain"),
+    61: ("小雨", "rain"), 63: ("中雨", "rain"), 65: ("大雨", "rain"),
+    66: ("凍雨", "rain"), 67: ("凍雨", "rain"),
+    71: ("小雪", "snow"), 73: ("中雪", "snow"), 75: ("大雪", "snow"), 77: ("霰", "snow"),
+    80: ("陣雨", "rain"), 81: ("陣雨", "rain"), 82: ("強陣雨", "rain"),
+    85: ("陣雪", "snow"), 86: ("陣雪", "snow"),
+    95: ("雷雨", "storm"), 96: ("雷雨夾冰雹", "storm"), 99: ("雷雨夾冰雹", "storm"),
+}
+
+BLACK, DARK, MID, LIGHT, WHITE = 0, 0x44, 0x88, 0xCC, 0xFF
+
+
+# ---------------------------------------------------------------- data
+
+def http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "kobo-dashboard/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def fetch_weather(cfg):
+    q = urllib.parse.urlencode({
+        "latitude": cfg["latitude"],
+        "longitude": cfg["longitude"],
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "timezone": cfg["timezone"],
+        "forecast_days": 5,
+    })
+    data = json.loads(http_get("https://api.open-meteo.com/v1/forecast?" + q))
+    cur, d = data["current"], data["daily"]
+    days = []
+    for i in range(len(d["time"])):
+        days.append({
+            "date": dt.date.fromisoformat(d["time"][i]),
+            "code": d["weather_code"][i],
+            "max": d["temperature_2m_max"][i],
+            "min": d["temperature_2m_min"][i],
+            "rain": d["precipitation_probability_max"][i],
+        })
+    return {
+        "temp": cur["temperature_2m"],
+        "feels": cur["apparent_temperature"],
+        "humidity": cur["relative_humidity_2m"],
+        "code": cur["weather_code"],
+        "days": days,
+    }
+
+
+def fetch_events(cfg, tz, now):
+    import icalendar
+    import recurring_ical_events
+
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + dt.timedelta(days=cfg.get("days_ahead", 7))
+    events = []
+    for c in cfg["calendars"]:
+        url = c["url"].replace("webcal://", "https://", 1)
+        cal = icalendar.Calendar.from_ical(http_get(url))
+        for ev in recurring_ical_events.of(cal).between(start, end):
+            s = ev.get("DTSTART").dt
+            e = ev.get("DTEND").dt if ev.get("DTEND") else s
+            all_day = not isinstance(s, dt.datetime)
+            if all_day:
+                s_local = dt.datetime.combine(s, dt.time(), tz)
+                e_local = dt.datetime.combine(e, dt.time(), tz)
+            else:
+                s_local = (s if s.tzinfo else s.replace(tzinfo=tz)).astimezone(tz)
+                e_local = (e if e.tzinfo else e.replace(tzinfo=tz)).astimezone(tz)
+            # 已經結束的今天行程就不顯示
+            if e_local <= now and not all_day:
+                continue
+            events.append({
+                "title": str(ev.get("SUMMARY", "(無標題)")).strip(),
+                "start": s_local,
+                "end": e_local,
+                "all_day": all_day,
+                "cal": c.get("name", ""),
+            })
+    events.sort(key=lambda x: (x["start"].date(), not x["all_day"], x["start"]))
+    return events
+
+
+def mock_data(tz, now):
+    today = now.date()
+    weather = {
+        "temp": 18.4, "feels": 16.9, "humidity": 78, "code": 2,
+        "days": [
+            {"date": today + dt.timedelta(days=i), "code": c, "max": mx, "min": mn, "rain": r}
+            for i, (c, mx, mn, r) in enumerate([(2, 21, 15, 10), (61, 19, 14, 70), (3, 18, 13, 30),
+                                                (0, 22, 14, 0), (95, 20, 16, 80)])
+        ],
+    }
+
+    def at(days, h, m=0):
+        return dt.datetime.combine(today + dt.timedelta(days=days), dt.time(h, m), tz)
+
+    events = [
+        {"title": "家庭聚餐", "start": at(0, 0), "end": at(1, 0), "all_day": True, "cal": "家庭"},
+        {"title": "週會 / Sprint review", "start": at(0, 22), "end": at(0, 23), "all_day": False, "cal": "工作"},
+        {"title": "牙醫回診", "start": at(1, 10, 30), "end": at(1, 11, 30), "all_day": False, "cal": "家庭"},
+        {"title": "公園散步", "start": at(1, 15), "end": at(1, 17), "all_day": False, "cal": "家庭"},
+        {"title": "Code review 會議：這是一個很長很長的標題，用來測試超出寬度時的截斷效果",
+         "start": at(3, 14), "end": at(3, 15), "all_day": False, "cal": "工作"},
+        {"title": "繳信用卡費", "start": at(4, 0), "end": at(5, 0), "all_day": True, "cal": "家庭"},
+        {"title": "旅遊行程確認", "start": at(5, 20), "end": at(5, 21), "all_day": False, "cal": "家庭"},
+    ]
+    return weather, events
+
+
+# ---------------------------------------------------------------- drawing
+
+class Fonts:
+    def __init__(self, cfg):
+        self.reg_path = cfg.get("font_regular", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+        self.bold_path = cfg.get("font_bold", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc")
+        self.index = cfg.get("font_index", 3)  # 3 = Noto Sans CJK TC
+        self._cache = {}
+
+    def __call__(self, size, bold=False):
+        key = (size, bold)
+        if key not in self._cache:
+            path = self.bold_path if bold else self.reg_path
+            self._cache[key] = ImageFont.truetype(path, size, index=self.index)
+        return self._cache[key]
+
+
+def fit(text, font, width):
+    """超過寬度就截斷加 …"""
+    if font.getlength(text) <= width:
+        return text
+    while text and font.getlength(text + "…") > width:
+        text = text[:-1]
+    return text + "…"
+
+
+def draw_icon(d, kind, cx, cy, s):
+    """用簡單幾何畫天氣圖示，s = 大小基準 (半徑)"""
+    w = max(3, s // 12)
+
+    def sun(x, y, r):
+        d.ellipse([x - r, y - r, x + r, y + r], outline=BLACK, width=w)
+        import math
+        for i in range(8):
+            a = i * math.pi / 4
+            x1, y1 = x + math.cos(a) * r * 1.4, y + math.sin(a) * r * 1.4
+            x2, y2 = x + math.cos(a) * r * 1.85, y + math.sin(a) * r * 1.85
+            d.line([x1, y1, x2, y2], fill=BLACK, width=w)
+
+    def cloud(x, y, r, fill=WHITE):
+        parts = [(x - r * 0.9, y + r * 0.1, r * 0.55), (x - r * 0.2, y - r * 0.3, r * 0.75),
+                 (x + r * 0.7, y + r * 0.05, r * 0.6)]
+        for px, py, pr in parts:
+            d.ellipse([px - pr, py - pr, px + pr, py + pr], fill=BLACK)
+        d.rounded_rectangle([x - r * 1.45, y, x + r * 1.3, y + r * 0.65], radius=r * 0.32, fill=BLACK)
+        for px, py, pr in parts:
+            pr2 = pr - w
+            d.ellipse([px - pr2, py - pr2, px + pr2, py + pr2], fill=fill)
+        inner_h = r * 0.65 - 2 * w
+        d.rounded_rectangle([x - r * 1.45 + w, y + w, x + r * 1.3 - w, y + r * 0.65 - w],
+                            radius=max(1, min(r * 0.3 - w, inner_h / 2 - 1)), fill=fill)
+
+    if kind == "sun":
+        sun(cx, cy, s * 0.5)
+    elif kind == "partly":
+        sun(cx + s * 0.35, cy - s * 0.35, s * 0.35)
+        cloud(cx - s * 0.1, cy + s * 0.15, s * 0.55)
+    elif kind == "cloud":
+        cloud(cx, cy, s * 0.6, fill=LIGHT)
+    elif kind == "fog":
+        for i in range(4):
+            y = cy - s * 0.45 + i * s * 0.3
+            d.line([cx - s * 0.8, y, cx + s * 0.8, y], fill=BLACK, width=w)
+    elif kind in ("rain", "snow", "storm"):
+        cloud(cx, cy - s * 0.3, s * 0.55, fill=LIGHT)
+        base = cy + s * 0.25
+        for i in range(3):
+            x = cx - s * 0.45 + i * s * 0.45
+            if kind == "snow":
+                r = s * 0.08
+                d.ellipse([x - r, base + s * 0.15 - r, x + r, base + s * 0.15 + r], fill=BLACK)
+            elif kind == "storm" and i == 1:
+                d.line([x + s * 0.1, base, x - s * 0.1, base + s * 0.25, x + s * 0.1, base + s * 0.25,
+                        x - s * 0.1, base + s * 0.5], fill=BLACK, width=w)
+            else:
+                d.line([x + s * 0.08, base, x - s * 0.08, base + s * 0.35], fill=BLACK, width=w)
+
+
+def render(cfg, weather, events, now, weather_err=None, cal_err=None):
+    W, H = cfg.get("width", 1264), cfg.get("height", 1680)
+    M = 64  # 左右邊界
+    img = Image.new("L", (W, H), WHITE)
+    d = ImageDraw.Draw(img)
+    F = Fonts(cfg)
+
+    # ---- 標頭：日期
+    y = 48
+    d.text((M, y), f"{now.month}月{now.day}日", font=F(96, True), fill=BLACK)
+    date_w = F(96, True).getlength(f"{now.month}月{now.day}日")
+    d.text((M + date_w + 28, y + 40), f"星期{WEEKDAYS[now.weekday()]}", font=F(52), fill=DARK)
+    loc = cfg.get("location_name", "")
+    d.text((W - M, y + 54), loc, font=F(40), fill=MID, anchor="ra")
+    y += 150
+    d.line([M, y, W - M, y], fill=BLACK, width=4)
+
+    # ---- 目前天氣
+    y += 36
+    if weather:
+        desc, kind = WMO.get(weather["code"], ("—", "cloud"))
+        draw_icon(d, kind, M + 115, y + 120, 140)
+        temp = f"{round(weather['temp'])}°"
+        d.text((M + 300, y - 10), temp, font=F(190, True), fill=BLACK)
+        tx = M + 300 + F(190, True).getlength(temp) + 36
+        d.text((tx, y + 30), desc, font=F(64, True), fill=BLACK)
+        today = weather["days"][0]
+        d.text((tx, y + 120), f"{round(today['min'])}° / {round(today['max'])}°", font=F(44), fill=DARK)
+        d.text((tx, y + 180), f"體感 {round(weather['feels'])}°  濕度 {weather['humidity']}%  降雨 {today['rain']}%",
+               font=F(36), fill=DARK)
+        y += 290
+
+        # ---- 未來四天
+        days = weather["days"][1:5]
+        col_w = (W - 2 * M) / max(1, len(days))
+        for i, day in enumerate(days):
+            cx = M + col_w * i + col_w / 2
+            dd = day["date"]
+            label = "明天" if i == 0 else f"週{WEEKDAYS[dd.weekday()]}"
+            d.text((cx, y), label, font=F(40, True), fill=BLACK, anchor="ma")
+            draw_icon(d, WMO.get(day["code"], ("", "cloud"))[1], cx, y + 120, 60)
+            d.text((cx, y + 180), WMO.get(day["code"], ("—", ""))[0], font=F(34), fill=DARK, anchor="ma")
+            d.text((cx, y + 228), f"{round(day['min'])}°–{round(day['max'])}°", font=F(38, True), fill=BLACK,
+                   anchor="ma")
+            d.text((cx, y + 278), f"降雨 {day['rain']}%" if day["rain"] is not None else "", font=F(32), fill=MID,
+                   anchor="ma")
+        y += 340
+    else:
+        d.text((M, y), f"天氣資料取得失敗：{weather_err or ''}"[:60], font=F(36), fill=DARK)
+        y += 80
+
+    d.line([M, y, W - M, y], fill=BLACK, width=4)
+    y += 28
+
+    # ---- 行事曆
+    footer_y = H - 70
+    if cal_err:
+        d.text((M, y), fit(f"行事曆取得失敗：{cal_err}", F(36), W - 2 * M), font=F(36), fill=DARK)
+    elif not events:
+        d.text((M, y + 20), "接下來沒有行程", font=F(48), fill=MID)
+    else:
+        cur_day = None
+        for ev in events:
+            day = ev["start"].date()
+            if ev["all_day"] and day < now.date():
+                day = now.date()  # 跨日全天行程
+            need = (78 if day != cur_day else 0) + 66
+            if y + need > footer_y - 50:
+                d.text((M, y), "⋯ 還有更多行程", font=F(34), fill=MID)
+                break
+            if day != cur_day:
+                cur_day = day
+                delta = (day - now.date()).days
+                rel = {0: "今天", 1: "明天", 2: "後天"}.get(delta, f"週{WEEKDAYS[day.weekday()]}")
+                y += 10
+                d.text((M, y), f"{rel}", font=F(46, True), fill=BLACK)
+                d.text((M + F(46, True).getlength(rel) + 20, y + 10), f"{day.month}/{day.day}",
+                       font=F(36), fill=MID)
+                y += 68
+            if ev["all_day"]:
+                d.rounded_rectangle([M, y + 6, M + 150, y + 52], radius=10, fill=BLACK)
+                d.text((M + 75, y + 29), "全天", font=F(32, True), fill=WHITE, anchor="mm")
+            else:
+                d.text((M, y), ev["start"].strftime("%H:%M"), font=F(42, True), fill=BLACK)
+            tag = f"  [{ev['cal']}]" if ev["cal"] and cfg.get("show_calendar_name", True) else ""
+            title_x = M + 180
+            avail = W - M - title_x - F(32).getlength(tag)
+            d.text((title_x, y), fit(ev["title"], F(42), avail), font=F(42), fill=BLACK)
+            if tag:
+                d.text((W - M, y + 10), tag.strip(), font=F(32), fill=MID, anchor="ra")
+            y += 66
+
+    # ---- 頁尾
+    d.line([M, footer_y, W - M, footer_y], fill=LIGHT, width=2)
+    d.text((W - M, footer_y + 14), f"更新於 {now:%m/%d %H:%M}", font=F(30), fill=MID, anchor="ra")
+    return img
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    cfg = json.load(open(CONFIG_PATH, encoding="utf-8"))
+    tz = ZoneInfo(cfg.get("timezone", "Asia/Taipei"))
+    now = dt.datetime.now(tz)
+
+    weather = events = None
+    weather_err = cal_err = None
+    if "--mock" in sys.argv:
+        weather, events = mock_data(tz, now)
+    else:
+        try:
+            weather = fetch_weather(cfg)
+        except Exception as e:  # noqa: BLE001
+            weather_err = str(e)
+        try:
+            events = fetch_events(cfg, tz, now)
+        except Exception as e:  # noqa: BLE001
+            cal_err = str(e)
+
+    img = render(cfg, weather, events or [], now, weather_err, cal_err)
+    out = cfg.get("output", os.path.join(HERE, "out", "dashboard.png"))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + ".tmp"
+    img.save(tmp, format="PNG")
+    os.replace(tmp, out)  # 原子替換，Kobo 不會抓到寫一半的檔
+    # Kobo 用的原始 framebuffer 版本 (dashboard.raw.gz)
+    from fbraw import write_raw_gz
+    write_raw_gz(img, os.path.splitext(out)[0] + ".raw.gz", cfg.get("fb_line_length", 5120))
+    print(f"wrote {out}" + (f" (weather error: {weather_err})" if weather_err else "")
+          + (f" (calendar error: {cal_err})" if cal_err else ""))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,18 @@
+{
+  "location_name": "台北",
+  "latitude": 25.0330,
+  "longitude": 121.5654,
+  "timezone": "Asia/Taipei",
+  "days_ahead": 7,
+  "show_calendar_name": true,
+  "calendars": [
+    {"name": "家庭", "url": "webcal://pXX-caldav.icloud.com/published/2/請換成你的公開連結"}
+  ],
+  "output": "/home/pi/kobo-dashboard/out/dashboard.png",
+  "photos_dir": "/home/pi/kobo-dashboard/photos",
+  "photo_mode": "fill",
+  "photo_shuffle": false,
+  "photo_rotate_landscape": false,
+  "photo_contrast": 1.15,
+  "fb_line_length": 5120
+}
