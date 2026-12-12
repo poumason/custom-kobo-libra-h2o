@@ -224,7 +224,8 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
     F = Fonts(cfg)
 
     # ---- 標頭：日期
-    y = 48
+    # Kobo 的系統狀態列 (時間、電量、Wi-Fi) 會蓋住最上面一條，內容整個往下移
+    y = 48 + cfg.get("top_inset", 90)
     d.text((M, y), f"{now.month}月{now.day}日", font=F(96, True), fill=BLACK)
     date_w = F(96, True).getlength(f"{now.month}月{now.day}日")
     d.text((M + date_w + 28, y + 40), f"星期{WEEKDAYS[now.weekday()]}", font=F(52), fill=DARK)

@@ -117,6 +117,8 @@ nano ~/kobo-dashboard/config.json
 | `photo_shuffle` | 每天打亂照片順序 |
 | `photo_contrast` | 對比加強倍數，建議 1.1～1.3 |
 | `fb_line_length` | Kobo framebuffer 每行 bytes，Libra H2O 是 5120 |
+| `top_inset` | 看板上方留白（px，預設 90），避開 Kobo 系統狀態列；日期還是被遮就調大 |
+| `refresh_minutes` | 內容沒變時，最多隔幾分鐘強制更新一次（預設 30） |
 
 存檔後立即重畫並確認：
 

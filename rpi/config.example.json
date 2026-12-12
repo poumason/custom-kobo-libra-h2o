@@ -15,5 +15,6 @@
   "photo_rotate_landscape": false,
   "photo_contrast": 1.15,
   "fb_line_length": 5120,
-  "refresh_minutes": 30
+  "refresh_minutes": 30,
+  "top_inset": 90
 }
