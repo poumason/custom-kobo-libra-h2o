@@ -6,7 +6,7 @@
 <img src="docs/preview-mock.png" width="360" alt="看板預覽（假資料）">
 
 ```
-Apple 行事曆 (iCloud 公開 .ics) ─┐
+Apple 行事曆 (公開 .ics / CalDAV) ┐
 Open-Meteo 天氣 API ─────────────┼─> render.py ─> dashboard.png + dashboard.raw.gz   (每 2 分鐘，有變才更新)
 photos/ 照片 ─────────────────────┴─> photos.py ─> photos/*.png + *.raw.gz + index.txt
                                        └─ python http.server :8080
@@ -35,7 +35,7 @@ Kobo: NickelMenu → run.sh ─┴─> gunzip > /dev/fb0 → fbink 刷新畫面
 - Kobo Libra H2O，韌體 **4.x**（測試環境 4.38）。NickelMenu 不支援 5.x。
 - Raspberry Pi（測試環境 Pi 3 Model B），2.5A 以上電源
 - Mac（Kobo 安裝腳本也可在 Linux 上跑）
-- 一個 iCloud 行事曆的「公開行事曆」連結
+- iCloud 行事曆：「公開行事曆」連結，或 Apple ID + App 專用密碼（CalDAV，可讀家人／別人分享給你的行事曆）
 
 ---
 
@@ -97,9 +97,32 @@ bash rpi/install.sh
 
 ### 3. 設定天氣和行事曆
 
-**取得 Apple 行事曆連結**：iPhone「行事曆」→ 下方「行事曆」→ 要顯示的行事曆旁 ⓘ → 打開「公開行事曆」→ 分享連結（`webcal://…`）。每個行事曆各做一次。
+行事曆有兩種接法，可以混用：
 
-> ⚠️ 公開連結 = 知道網址的人都看得到。`config.json` 已列在 `.gitignore`，**不要 commit 它**。
+**A. 公開連結**：iPhone「行事曆」→ 下方「行事曆」→ 要顯示的行事曆旁 ⓘ → 打開「公開行事曆」→ 分享連結（`webcal://…`）。每個行事曆各做一次。
+只有行事曆的建立者能打開公開連結；「家人共享」的「家人」行事曆、別人分享給你的行事曆通常沒有這個選項，請用 B。
+
+**B. CalDAV（推薦）**：用你的 Apple ID 直接讀，你在 iPhone 上看得到的行事曆都能顯示，不用公開。
+1. 到 [account.apple.com](https://account.apple.com) →「登入與安全性」→「App 專用密碼」→ 產生一組（例如命名 `kobo-dashboard`）。
+   它只能讀寫 iCloud 資料，不能登入或修改 Apple 帳號，不用時可以在同一頁撤銷。
+2. 在 `config.json` 加上帳號，`calendars` 用 `"caldav": "行事曆名稱"`：
+   ```json
+   "caldav": {
+     "url": "https://caldav.icloud.com",
+     "username": "你的 Apple ID",
+     "password": "abcd-efgh-ijkl-mnop"
+   },
+   "calendars": [
+     {"name": "家人", "caldav": "家人"},
+     {"name": "我的", "caldav": "行事曆"},
+     {"name": "工作", "url": "webcal://..."}
+   ]
+   ```
+3. 不確定名稱就列出來看：`~/kobo-dashboard/.venv/bin/python ~/kobo-dashboard/render.py --list-calendars`
+
+某一個行事曆讀不到時，其他的照常顯示，錯誤記在 `journalctl -u kobo-dashboard-render`；全部讀不到才會在畫面上顯示錯誤。
+
+> ⚠️ 公開連結 = 知道網址的人都看得到；App 專用密碼等同 iCloud 資料的鑰匙。`config.json` 已列在 `.gitignore`，**不要 commit 它**，也建議 `chmod 600 ~/kobo-dashboard/config.json`。
 
 ```bash
 nano ~/kobo-dashboard/config.json
@@ -108,7 +131,8 @@ nano ~/kobo-dashboard/config.json
 | 欄位 | 說明 |
 |---|---|
 | `location_name` / `latitude` / `longitude` | 地名與座標（Google 地圖右鍵第一行就是座標） |
-| `calendars` | `[{"name": "家庭", "url": "webcal://..."}]`，`name` 會顯示在行程右側 |
+| `calendars` | 每筆 `{"name": "家庭", "url": "webcal://..."}` 或 `{"name": "家人", "caldav": "家人"}`，`name` 會顯示在行程右側 |
+| `caldav` | CalDAV 帳號：`url`（iCloud 是 `https://caldav.icloud.com`）、`username`、`password`（App 專用密碼） |
 | `days_ahead` | 顯示幾天內的行程（預設 7） |
 | `show_calendar_name` | 是否顯示 `[家庭]` 標籤 |
 | `photo_mode` | `fill` 裁切填滿 / `fit` 完整顯示加邊 |
@@ -290,7 +314,7 @@ rm -rf ~/kobo-dashboard
 ## TODO
 
 - [ ] iPhone 上傳照片：Samba + 「檔案」App 會顯示唯讀（已試 `fruit` VFS、`force user`、`map to guest = never`）。候選方案：樹莓派上做一個 `/upload` 網頁
-- [ ] 改用 CalDAV + App 專用密碼，取代公開行事曆連結
+- [x] 支援 CalDAV + App 專用密碼（可讀家人／分享的行事曆）
 - [ ] Kobo 睡眠 / Wi-Fi 管理，降低耗電（參考 trmnl-kobo 的作法）
 
 ## 致謝

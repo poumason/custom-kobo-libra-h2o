@@ -33,11 +33,12 @@ if [ ! -f "$DEST/config.json" ]; then
 else
     echo "==> 保留既有的 config.json"
 fi
+chmod 600 "$DEST/config.json"   # 可能含 App 專用密碼，只給自己讀
 
 # ---- 3. Python 環境
 [ -d "$DEST/.venv" ] || python3 -m venv "$DEST/.venv"
 "$DEST/.venv/bin/pip" install -q --upgrade pip
-"$DEST/.venv/bin/pip" install -q pillow icalendar recurring-ical-events
+"$DEST/.venv/bin/pip" install -q pillow icalendar recurring-ical-events caldav
 # HEIC 支援（iPhone 照片）；32 位元系統可能裝不起來，失敗不影響其他功能
 "$DEST/.venv/bin/pip" install -q pillow-heif || echo "!! pillow-heif 安裝失敗：HEIC 照片會被略過，其他功能正常"
 

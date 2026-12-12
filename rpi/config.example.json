@@ -5,6 +5,11 @@
   "timezone": "Asia/Taipei",
   "days_ahead": 7,
   "show_calendar_name": true,
+  "caldav": {
+    "url": "https://caldav.icloud.com",
+    "username": "你的 Apple ID",
+    "password": "App 專用密碼 (xxxx-xxxx-xxxx-xxxx)"
+  },
   "calendars": [
     {"name": "家庭", "url": "webcal://pXX-caldav.icloud.com/published/2/請換成你的公開連結"}
   ],

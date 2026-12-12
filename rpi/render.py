@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-把天氣 (Open-Meteo) + Apple 行事曆 (iCloud 公開 .ics) 畫成一張灰階 PNG，
+把天氣 (Open-Meteo) + Apple 行事曆 (iCloud 公開 .ics 或 CalDAV) 畫成一張灰階 PNG，
 給 Kobo Libra H2O (1264x1680 直式) 顯示。
 
 用法:
     python3 render.py            # 讀 config.json，輸出到 config 裡的 output
     python3 render.py --mock     # 不連網，用假資料畫一張測試圖
+    python3 render.py --list-calendars   # 列出 CalDAV 帳號裡的行事曆名稱
 """
 import datetime as dt
 import json
@@ -77,16 +78,63 @@ def fetch_weather(cfg):
     }
 
 
-def fetch_events(cfg, tz, now):
+def caldav_calendars(cfg):
+    """用 CalDAV 登入 (iCloud 要用 App 專用密碼)，回傳 {顯示名稱: calendar}"""
+    import caldav
+
+    acc = cfg["caldav"]
+    client = caldav.DAVClient(url=acc.get("url", "https://caldav.icloud.com"),
+                              username=acc["username"], password=acc["password"], timeout=30)
+    cals = {}
+    for c in client.principal().calendars():
+        cals[c.get_display_name() or c.name or str(c.url)] = c
+    return cals
+
+
+def ical_sources(cfg, start, end):
+    """依 config 的 calendars 逐一產生 (名稱, icalendar.Calendar 或錯誤)。
+
+    每一筆可以是：
+      {"name": "家庭", "url": "webcal://..."}     iCloud 公開連結 (.ics)
+      {"name": "家人", "caldav": "家人"}           CalDAV 帳號裡、顯示名稱為「家人」的行事曆
+    """
     import icalendar
+
+    dav = None
+    for c in cfg["calendars"]:
+        label = c.get("name", "")
+        try:
+            if "caldav" in c:
+                if dav is None:
+                    try:
+                        dav = caldav_calendars(cfg)
+                    except Exception as e:  # noqa: BLE001  登入失敗只試一次
+                        dav = e
+                if isinstance(dav, Exception):
+                    raise dav
+                cal = dav.get(c["caldav"])
+                if cal is None:
+                    raise LookupError(f"CalDAV 找不到「{c['caldav']}」，可用的有：{'、'.join(dav)}")
+                # 只抓區間內的事件；重複事件由下面 recurring_ical_events 展開
+                for obj in cal.search(start=start, end=end, event=True):
+                    yield label, obj.icalendar_instance
+            else:
+                url = c["url"].replace("webcal://", "https://", 1)
+                yield label, icalendar.Calendar.from_ical(http_get(url))
+        except Exception as e:  # noqa: BLE001  某一個行事曆壞掉，其他照常顯示
+            yield label, RuntimeError(" ".join(f"{type(e).__name__}: {e}".split()))
+
+
+def fetch_events(cfg, tz, now):
     import recurring_ical_events
 
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + dt.timedelta(days=cfg.get("days_ahead", 7))
-    events = []
-    for c in cfg["calendars"]:
-        url = c["url"].replace("webcal://", "https://", 1)
-        cal = icalendar.Calendar.from_ical(http_get(url))
+    events, errors, seen = [], [], set()
+    for label, cal in ical_sources(cfg, start, end):
+        if isinstance(cal, Exception):
+            errors.append(f"{label}: {cal}")
+            continue
         for ev in recurring_ical_events.of(cal).between(start, end):
             s = ev.get("DTSTART").dt
             e = ev.get("DTEND").dt if ev.get("DTEND") else s
@@ -100,15 +148,32 @@ def fetch_events(cfg, tz, now):
             # 已經結束的今天行程就不顯示
             if e_local <= now and not all_day:
                 continue
+            # 同一個行程出現在兩個來源 (例如公開連結和 CalDAV 都設了) 只顯示一次
+            key = (str(ev.get("UID", "")), s_local)
+            if ev.get("UID") and key in seen:
+                continue
+            seen.add(key)
             events.append({
                 "title": str(ev.get("SUMMARY", "(無標題)")).strip(),
                 "start": s_local,
                 "end": e_local,
                 "all_day": all_day,
-                "cal": c.get("name", ""),
+                "cal": label,
             })
+    if errors:
+        print("calendar errors: " + " | ".join(errors), file=sys.stderr)
+        if not events:
+            raise RuntimeError("; ".join(errors))
     events.sort(key=lambda x: (x["start"].date(), not x["all_day"], x["start"]))
     return events
+
+
+def list_calendars(cfg):
+    """python3 render.py --list-calendars：列出 CalDAV 帳號裡所有行事曆的名稱"""
+    if "caldav" not in cfg:
+        sys.exit("config.json 裡沒有 caldav 帳號設定")
+    for name in caldav_calendars(cfg):
+        print(name)
 
 
 def mock_data(tz, now):
@@ -334,6 +399,9 @@ def main():
     cfg = json.load(open(CONFIG_PATH, encoding="utf-8"))
     tz = ZoneInfo(cfg.get("timezone", "Asia/Taipei"))
     now = dt.datetime.now(tz)
+    if "--list-calendars" in sys.argv:
+        list_calendars(cfg)
+        return
 
     weather = events = None
     weather_err = cal_err = None
