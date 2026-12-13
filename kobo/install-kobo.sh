@@ -7,21 +7,19 @@
 #     --no-backup         不備份 Kobo（預設會先備份到 ~/kobo-backup-日期）
 #     --nickelmenu        下載並放入 NickelMenu 安裝檔（沒裝過時會自動加上）
 #     --koreader          下載並安裝 KOReader（提供 fbink；沒有 fbink 時會自動加上）
-#     --no-force-wifi     不要設定 Wi-Fi 常開（預設會設 ForceWifiOn=true，看板才不會斷線）
 #   環境變數：
 #     KOBO_MOUNT          Kobo 掛載位置（預設 Mac: /Volumes/KOBOeReader）
 set -euo pipefail
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
-PI_IP=""; PORT=8080; BACKUP=1; WANT_NM=0; WANT_KOR=0; FORCE_WIFI=1
+PI_IP=""; PORT=8080; BACKUP=1; WANT_NM=0; WANT_KOR=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --port) PORT="$2"; shift 2 ;;
         --no-backup) BACKUP=0; shift ;;
         --nickelmenu) WANT_NM=1; shift ;;
         --koreader) WANT_KOR=1; shift ;;
-        --no-force-wifi) FORCE_WIFI=0; shift ;;
         -h|--help) usage ;;
         -*) echo "未知選項 $1"; usage ;;
         *) PI_IP="$1"; shift ;;
@@ -96,26 +94,8 @@ sed "s|^URL_BASE=.*|URL_BASE=\"http://$PI_IP:$PORT\"   # 樹莓派的 IP|" "$SRC
 cp "$SRC/nm/dashboard" "$K/.adds/nm/dashboard"
 rm -f "$K/.adds/dashboard/error.log"
 
-# ---- 5b. Wi-Fi 常開：Kobo 預設閒置一陣子就關 Wi-Fi，看板會抓不到圖
-#   在 Kobo eReader.conf 的 [DeveloperSettings] 設 ForceWifiOn=true
-set_ini() {   # set_ini <檔案> <section> <key> <value>
-    awk -v sec="[$2]" -v key="$3" -v val="$4" '
-        $0 == sec { print; print key "=" val; insec = 1; seen = 1; next }   # 放在 section 標題下一行
-        /^\[/ { insec = 0 }
-        insec && index($0, key "=") == 1 { next }                            # 舊的值丟掉
-        { print }
-        END { if (!seen) { print ""; print sec; print key "=" val } }' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
-}
-CONF="$K/.kobo/Kobo/Kobo eReader.conf"
-if [ "$FORCE_WIFI" = 1 ] && [ -f "$CONF" ]; then
-    if grep -qx 'ForceWifiOn=true' "$CONF"; then
-        echo "==> Wi-Fi 常開：已經是開啟的"
-    else
-        [ -f "$CONF.bak-dashboard" ] || cp "$CONF" "$CONF.bak-dashboard"
-        set_ini "$CONF" DeveloperSettings ForceWifiOn true
-        echo "==> Wi-Fi 常開：已設定 ForceWifiOn=true（原檔備份為 Kobo eReader.conf.bak-dashboard）"
-    fi
-fi
+# ---- 5b. Wi-Fi 常開：交給 NickelMenu 選單 (nickel_setting:enable:force_wifi)。
+#   直接改 Kobo eReader.conf 沒用：Kobo 關機時會用記憶體裡的設定把檔案蓋回去。
 
 # ---- 6. 樹莓派連得到嗎？
 if curl -fsS -m 5 -o /dev/null "http://$PI_IP:$PORT/dashboard.raw.gz"; then
@@ -135,7 +115,7 @@ EOF
 if [ "$REBOOT_NEEDED" = 1 ]; then
     echo "   2. Kobo 會自動安裝 NickelMenu 並重開機"
 else
-    echo "   2. 把 Kobo 重開機（讓 NickelMenu 讀到新選單、Wi-Fi 常開設定生效、停掉舊的看板）"
+    echo "   2. 把 Kobo 重開機（讓 NickelMenu 讀到新選單、停掉舊的看板）"
 fi
 cat <<EOF
    3. 設定 → 節能與隱私：自動休眠、自動關機都設「永不」，並插著電

@@ -243,8 +243,8 @@ find $K/.kobo $K/.adds -name '._*' -delete
 
 | 項目 | 用途 |
 |---|---|
-| 天氣行事曆看板 | 開 Wi-Fi 並啟動 `run.sh` |
-| 停止看板 | 停止並回主畫面 |
+| 天氣行事曆看板 | 打開「Wi-Fi 常開」、連上 Wi-Fi 並啟動 `run.sh`；已在跑就跳回看板重畫 |
+| 停止看板 | 停止 `run.sh`、關掉「Wi-Fi 常開」，回到主畫面 |
 | 看板診斷 | 直接在螢幕上顯示 URL / fbink / IP / 下載測試 / 執行狀態 |
 | 看板顯示測試 | 抓一次看板並寫進螢幕，詳細記錄在 `.adds/dashboard/fbink.txt` |
 | 看板按鍵測試(20秒) | 記錄按鍵代碼到 `.adds/dashboard/keys.log` |
@@ -290,7 +290,7 @@ fbink -q -f -s top=0,left=0,width=1264,height=1680     # 只刷新，不畫圖
 | 下載成功但畫面不變 | 跑「看板顯示測試」，看 `fbink.txt` |
 | `invalid timeout` | NickelMenu `cmd_output` 上限 10000 ms |
 | 選單改了沒出現 | Kobo 重開機 |
-| 一陣子後不再更新 | 多半是 Kobo 閒置後自己關了 Wi-Fi。`install-kobo.sh` 預設會在 `.kobo/Kobo/Kobo eReader.conf` 的 `[DeveloperSettings]` 設 `ForceWifiOn=true` 讓 Wi-Fi 常開（重開機後生效；不要的話加 `--no-force-wifi`，或把原檔 `Kobo eReader.conf.bak-dashboard` 改回來）。也要確認插電、自動休眠「永不」 |
+| 一陣子後不再更新 | 多半是 Kobo 閒置後自己關了 Wi-Fi。「天氣行事曆看板」選單會用 NickelMenu 打開 Kobo 的隱藏設定「Wi-Fi 常開」（`ForceWifiOn`），「停止看板」會關掉它。第一次啟動後要把 Wi-Fi 關掉再打開一次（或重開機）才會生效。不要直接改 `Kobo eReader.conf`，Kobo 關機時會蓋掉。也要確認插電、自動休眠「永不」 |
 | 翻頁鍵沒反應 | 跑「看板按鍵測試」，把 `keys.log` 中 `type=1 … value=1` 的 code 填進 `KEY_NEXT` / `KEY_PREV` |
 | 中文變方塊 | 樹莓派沒裝 `fonts-noto-cjk` |
 | `kobo-dashboard-render.service` 失敗，紀錄有 `UnicodeDecodeError` | `config.json` 的中文存壞了（通常是語系不是 UTF-8 時在 nano 裡刪改中文）。用 `export LANG=C.UTF-8 && nano -l ~/kobo-dashboard/config.json` 重打那一行 |
