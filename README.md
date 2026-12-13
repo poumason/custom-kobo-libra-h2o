@@ -288,6 +288,9 @@ fbink -q -f -s top=0,left=0,width=1264,height=1680     # 只刷新，不畫圖
 | 一陣子後不再更新 | 確認插電、自動休眠「永不」；Wi-Fi 被系統關掉時可能需要改用自己管理 Wi-Fi 的客戶端 |
 | 翻頁鍵沒反應 | 跑「看板按鍵測試」，把 `keys.log` 中 `type=1 … value=1` 的 code 填進 `KEY_NEXT` / `KEY_PREV` |
 | 中文變方塊 | 樹莓派沒裝 `fonts-noto-cjk` |
+| `kobo-dashboard-render.service` 失敗，紀錄有 `UnicodeDecodeError` | `config.json` 的中文存壞了（通常是語系不是 UTF-8 時在 nano 裡刪改中文）。用 `export LANG=C.UTF-8 && nano -l ~/kobo-dashboard/config.json` 重打那一行 |
+| 紀錄有 `JSONDecodeError` | `config.json` 少了或多了逗號，錯誤訊息會指出第幾行 |
+| 紀錄有 `CalDAV 找不到「…」` | `caldav` 名稱要跟 `render.py --list-calendars` 列出的完全一樣 |
 | HEIC 照片被跳過 | `pillow-heif` 沒裝起來（32 位元系統常見） |
 | Mac `dot_clean` / `ditto` 出現 `.Spotlight-V100: Operation not permitted` | 正常，那是 Mac 自己的索引；用 `find … -name '._*' -delete` 代替，`sudo mdutil -i off /Volumes/KOBOeReader` 關閉索引 |
 | 腳本改壞了 | 用文字編輯 App 存檔會把 `"` 變成 `“”`；改用 `nano` 或 VS Code |
