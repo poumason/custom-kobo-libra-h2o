@@ -114,7 +114,6 @@ if [ "$FORCE_WIFI" = 1 ] && [ -f "$CONF" ]; then
         [ -f "$CONF.bak-dashboard" ] || cp "$CONF" "$CONF.bak-dashboard"
         set_ini "$CONF" DeveloperSettings ForceWifiOn true
         echo "==> Wi-Fi 常開：已設定 ForceWifiOn=true（原檔備份為 Kobo eReader.conf.bak-dashboard）"
-        REBOOT_NEEDED=1
     fi
 fi
 
@@ -136,7 +135,7 @@ EOF
 if [ "$REBOOT_NEEDED" = 1 ]; then
     echo "   2. Kobo 會自動安裝 NickelMenu 並重開機"
 else
-    echo "   2. 把 Kobo 重開機（讓 NickelMenu 讀到新選單、停掉舊的看板）"
+    echo "   2. 把 Kobo 重開機（讓 NickelMenu 讀到新選單、Wi-Fi 常開設定生效、停掉舊的看板）"
 fi
 cat <<EOF
    3. 設定 → 節能與隱私：自動休眠、自動關機都設「永不」，並插著電
