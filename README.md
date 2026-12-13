@@ -285,7 +285,7 @@ fbink -q -f -s top=0,left=0,width=1264,height=1680     # 只刷新，不畫圖
 | 下載成功但畫面不變 | 跑「看板顯示測試」，看 `fbink.txt` |
 | `invalid timeout` | NickelMenu `cmd_output` 上限 10000 ms |
 | 選單改了沒出現 | Kobo 重開機 |
-| 一陣子後不再更新 | 確認插電、自動休眠「永不」；Wi-Fi 被系統關掉時可能需要改用自己管理 Wi-Fi 的客戶端 |
+| 一陣子後不再更新 | 多半是 Kobo 閒置後自己關了 Wi-Fi。`install-kobo.sh` 預設會在 `.kobo/Kobo/Kobo eReader.conf` 的 `[DeveloperSettings]` 設 `ForceWifiOn=true` 讓 Wi-Fi 常開（重開機後生效；不要的話加 `--no-force-wifi`，或把原檔 `Kobo eReader.conf.bak-dashboard` 改回來）。也要確認插電、自動休眠「永不」 |
 | 翻頁鍵沒反應 | 跑「看板按鍵測試」，把 `keys.log` 中 `type=1 … value=1` 的 code 填進 `KEY_NEXT` / `KEY_PREV` |
 | 中文變方塊 | 樹莓派沒裝 `fonts-noto-cjk` |
 | `kobo-dashboard-render.service` 失敗，紀錄有 `UnicodeDecodeError` | `config.json` 的中文存壞了（通常是語系不是 UTF-8 時在 nano 裡刪改中文）。用 `export LANG=C.UTF-8 && nano -l ~/kobo-dashboard/config.json` 重打那一行 |
