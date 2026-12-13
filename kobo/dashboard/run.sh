@@ -19,7 +19,14 @@ elif [ -x /mnt/onboard/.adds/koreader/fbink ]; then FBINK=/mnt/onboard/.adds/kor
 else echo "fbink not found" > "$DIR/error.log"; exit 1; fi
 
 mkdir -p "$RUN/photos"
-if [ -f "$RUN/main.pid" ] && kill -0 "$(cat "$RUN/main.pid")" 2>/dev/null; then exit 0; fi
+if [ -f "$RUN/main.pid" ] && kill -0 "$(cat "$RUN/main.pid")" 2>/dev/null; then
+    # 已經在跑 (畫面被 Kobo 原本的介面蓋掉了)：叫它跳回看板並立刻重畫。
+    # 先等一下，讓 NickelMenu 關選單、Kobo 重畫完，才不會又被蓋掉。
+    sleep 1
+    echo "home" >> "$RUN/cmd"
+    [ -f "$RUN/sleep.pid" ] && kill "$(cat "$RUN/sleep.pid")" 2>/dev/null
+    exit 0
+fi
 echo $$ > "$RUN/main.pid"
 : > "$RUN/cmd"
 : > "$RUN/children"
@@ -98,7 +105,12 @@ while true; do
     n=$(grep -c . "$RUN/index.txt" 2>/dev/null); n=${n:-0}
 
     if [ -s "$RUN/cmd" ]; then
-        for c in $(cat "$RUN/cmd"); do idx=$((idx + c)); done
+        for c in $(cat "$RUN/cmd"); do
+            case "$c" in
+                home) idx=0; shown=-1 ;;        # 從選單再開一次：回看板、強制重畫
+                *) idx=$((idx + c)) ;;
+            esac
+        done
         : > "$RUN/cmd"
     elif [ "$timed_out" = 1 ] && [ "$idx" -gt 0 ] && [ "$PHOTO_INTERVAL" -gt 0 ] && [ "$n" -gt 0 ]; then
         idx=$((idx % n + 1))   # 自動輪播只在照片之間繞
