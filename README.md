@@ -249,6 +249,11 @@ find $K/.kobo $K/.adds -name '._*' -delete
 | 看板顯示測試 | 抓一次看板並寫進螢幕，詳細記錄在 `.adds/dashboard/fbink.txt` |
 | 看板按鍵測試(20秒) | 記錄按鍵代碼到 `.adds/dashboard/keys.log` |
 
+**電量紀錄（測續航）**：看板每次定時檢查（約 2 分鐘）會在 `.adds/dashboard/battery.log` 加一行，例如
+`2026-12-13 21:00:00 bat=87% Discharging wifi=up fetch=same`（`fetch`：`new` 有新內容、`same` 沒變、`FAIL` 抓不到）。
+充飽電後拔掉電源讓看板跑，沒電後接上電腦看這個檔就知道能撐多久、Wi-Fi 有沒有斷。「看板診斷」也會顯示最後 3 筆。
+檔案超過 300KB 會改名成 `battery.log.1`；不想記錄就把 `run.sh` 的 `BATTERY_LOG` 改成 `0`。
+
 ---
 
 ## 運作原理

@@ -10,6 +10,7 @@ REDRAW_INTERVAL=1800                  # 就算沒變，也每隔這麼久重畫�
 PHOTO_INTERVAL=300                    # 照片自動換張間隔 (秒)；0 = 不自動換
 KEY_NEXT=194                          # Libra 系列翻頁鍵 (KEY_F24)
 KEY_PREV=193                          # (KEY_F23)；不對的話用 keytest.sh 查
+BATTERY_LOG=1                         # 1 = 每次定時檢查都把電量記到 battery.log (測續航用)
 
 DIR=/mnt/onboard/.adds/dashboard
 RUN=/tmp/kobo-dashboard
@@ -95,6 +96,26 @@ fetch() {   # fetch <url> <dest>：成功才覆蓋，失敗沿用舊檔。回傳
     mv "$2.new" "$2"
 }
 
+# ---- 電量紀錄：時間、電量、充電狀態、Wi-Fi、這次抓看板的結果
+#   一行像：2026-12-13 21:00:00 bat=87% Discharging wifi=up fetch=same
+SYS=${SYS:-/sys}
+log_battery() {
+    [ "$BATTERY_LOG" = 1 ] || return 0
+    cap=-; st=-; wifi=-
+    for b in "$SYS"/class/power_supply/*; do
+        [ "$(cat "$b/type" 2>/dev/null)" = Battery ] || continue
+        cap=$(cat "$b/capacity" 2>/dev/null); st=$(cat "$b/status" 2>/dev/null); break
+    done
+    for i in wlan0 eth0; do
+        [ -f "$SYS/class/net/$i/operstate" ] && { wifi=$(cat "$SYS/class/net/$i/operstate"); break; }
+    done
+    case "$1" in 0) f=new ;; 1) f=FAIL ;; 2) f=same ;; *) f=- ;; esac
+    log="$DIR/battery.log"
+    # 超過 300KB (大約 4 週) 就換一個檔，舊的留一份
+    [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 300000 ] && mv "$log" "$log.1"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') bat=${cap:--}% ${st:--} wifi=$wifi fetch=$f" >> "$log"
+}
+
 idx=0          # 0 = 看板，1..n = 第幾張照片
 shown=-1       # 目前螢幕上是哪一張
 last_draw=0
@@ -117,6 +138,7 @@ while true; do
     fi
     total=$((n + 1))
     idx=$(( (idx % total + total) % total ))
+    rc=-
 
     if [ "$idx" -eq 0 ]; then
         fetch "$URL_BASE/dashboard.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?
@@ -139,6 +161,8 @@ while true; do
             [ -f "$f" ] && ! grep -qx "$(basename "$f" .raw.gz).png" "$RUN/index.txt" && rm -f "$f"
         done
     fi
+
+    [ "$timed_out" = 1 ] && log_battery "$rc"   # 只記定時那一次，按鍵不算
 
     sleep "$wait_s" &
     sp=$!
