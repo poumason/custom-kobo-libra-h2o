@@ -1,0 +1,293 @@
+#!/bin/sh
+# Kobo 端：睡覺喚醒版看板 (省電)
+#
+#   醒來 → 開 Wi-Fi → 抓看板 → 畫到螢幕 → 關 Wi-Fi → 設鬧鐘 → 深度睡眠 → …
+#   電子紙斷電後畫面還在，所以睡著時看板照樣看得到。
+#
+#   執行時會關掉 Kobo 原本的介面 (Nickel)，跟 KOReader 一樣。
+#   回到 Kobo 原本介面：按電源鍵叫醒 → 看板更新後，AWAKE_WINDOW 秒內再按一次電源鍵 → 重開機回 Kobo。
+#   卡住時：長按電源鍵 10 秒以上強制關機，再開機就回到 Kobo 原本介面。
+#
+#   sleep.sh        正常模式
+#   sleep.sh test   測試模式：每 1 分鐘醒一次，醒 3 次後自動重開機回 Kobo，詳細紀錄在 sleep.log
+
+URL_BASE="http://192.168.1.50:8080"   # ← 樹莓派的 IP (install-kobo.sh 會自動替換)
+WAKE_EVERY=30                         # 幾分鐘醒來更新一次 (對齊整點/半點)
+NIGHT_START="23:30"                   # 這段時間不醒來，直接睡到 NIGHT_END
+NIGHT_END="06:00"                     # 兩個設一樣 = 整天都照 WAKE_EVERY 醒
+AWAKE_WINDOW=60                       # 用電源鍵叫醒後，保持清醒幾秒等你再按一次 (= 回 Kobo)
+KEY_POWER=116                         # 電源鍵代碼 (KEY_POWER)
+
+DIR=/mnt/onboard/.adds/dashboard
+KOR=/mnt/onboard/.adds/koreader       # 借用 KOReader 的 Wi-Fi 腳本和 fbink
+RUN=/tmp/kobo-sleep
+LOG="$DIR/sleep.log"
+SCREEN_W=1264
+SCREEN_H=1680
+SYS=${SYS:-/sys}
+
+TEST=0
+if [ "$1" = test ]; then TEST=1; TEST_CYCLES=3; fi
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+# ---------------------------------------------------------------- 前置檢查 (這裡失敗還不會動到 Kobo 介面)
+
+if [ -x "$DIR/fbink" ]; then FBINK="$DIR/fbink"
+elif [ -x "$KOR/fbink" ]; then FBINK="$KOR/fbink"
+else echo "fbink not found" > "$DIR/error.log"; exit 1; fi
+for f in enable-wifi.sh obtain-ip.sh disable-wifi.sh; do
+    [ -f "$KOR/$f" ] || { echo "需要 KOReader 的 $f" > "$DIR/error.log"; exit 1; }
+done
+
+mkdir -p "$RUN"
+if [ -f "$RUN/main.pid" ] && kill -0 "$(cat "$RUN/main.pid")" 2>/dev/null; then exit 0; fi
+echo $$ > "$RUN/main.pid"
+
+# 一般版看板在跑就先停掉
+[ -f "$DIR/stop.sh" ] && /bin/sh "$DIR/stop.sh"
+
+# 超過 300KB 就換檔
+[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 300000 ] && mv "$LOG" "$LOG.1"
+log "==== start (test=$TEST) WAKE_EVERY=$WAKE_EVERY NIGHT=$NIGHT_START-$NIGHT_END"
+
+# ---- KOReader 的 Wi-Fi 腳本需要的環境變數 (跟 koreader.sh 一樣從 Nickel / udevd 拿)
+env_from() {   # env_from <程式名> <變數 regex>：從該程式的環境變數裡抓出來 export
+    pid=$(pidof -s "$1" 2>/dev/null)
+    [ -n "$pid" ] && [ -r "/proc/$pid/environ" ] || return 0
+    vars=$(tr '\0' '\n' < "/proc/$pid/environ" | grep -E "^($2)=")
+    # shellcheck disable=SC2086
+    [ -n "$vars" ] && export $vars
+}
+[ -n "$WIFI_MODULE" ] || env_from nickel 'WIFI_MODULE|INTERFACE'
+[ -n "$PLATFORM" ] || env_from udevd 'PLATFORM'
+
+[ -n "$INTERFACE" ] || INTERFACE=eth0
+export INTERFACE WIFI_MODULE PLATFORM
+log "env PLATFORM=$PLATFORM WIFI_MODULE=$WIFI_MODULE INTERFACE=$INTERFACE rtc=$(cat $SYS/class/rtc/rtc0/name 2>/dev/null)"
+
+# ---------------------------------------------------------------- 關掉 Kobo 原本介面
+
+# 從這裡開始，任何方式結束都重開機回 Kobo，不會卡在沒有介面的狀態
+leave() {
+    trap - EXIT TERM INT
+    log "leave: $1 → reboot"
+    sync
+    [ "$NO_REBOOT" = 1 ] && exit 0   # 只給 Mac 上模擬測試用
+    /sbin/reboot
+    exit 0
+}
+trap 'leave "signal"' TERM INT
+trap 'leave "exit"' EXIT
+
+sync
+killall -q -TERM nickel hindenburg sickel fickel strickel fontickel adobehost foxitpdf iink \
+    dhcpcd-dbus dhcpcd bluealsa bluetoothd fmon nanoclock.lua memorylogger QtWebEngineProcess 2>/dev/null
+i=0
+while pkill -0 nickel 2>/dev/null && [ $i -lt 16 ]; do usleep 250000; i=$((i + 1)); done
+rm -f /tmp/nickel-hardware-status
+log "nickel stopped"
+
+frontlight_off() {
+    for f in "$SYS"/class/backlight/*/brightness; do
+        [ -w "$f" ] && echo 0 > "$f" 2>/dev/null
+    done
+}
+frontlight_off
+
+# ---------------------------------------------------------------- 按鍵 (只認電源鍵)
+
+key_devices() {
+    devs=$(awk '
+        /^N: Name=/ { name = tolower($0) }
+        /^H: Handlers=/ {
+            if (name !~ /touch|cyttsp|elan|zforce|_mt/)
+                for (i = 1; i <= NF; i++) if ($i ~ /^event[0-9]+$/) print "/dev/input/" $i
+        }' /proc/bus/input/devices 2>/dev/null)
+    [ -n "$devs" ] && echo "$devs" || ls /dev/input/event* 2>/dev/null
+}
+
+# 只有 $RUN/armed 存在時才記下按鍵。剛醒來那一刻佇列裡「叫醒用的那一下」會被丟掉。
+listen() {
+    dev=$1
+    while true; do
+        set -- $(dd if="$dev" bs=16 count=1 2>/dev/null | od -An -tu2)
+        [ $# -ge 7 ] || { sleep 1; continue; }
+        [ "$5" = 1 ] && [ "$6" = "$KEY_POWER" ] && [ "$7" = 1 ] || continue
+        [ -f "$RUN/armed" ] && echo power >> "$RUN/cmd"
+    done
+}
+: > "$RUN/cmd"
+rm -f "$RUN/armed"
+for d in $(key_devices); do listen "$d" & done
+
+# ---------------------------------------------------------------- Wi-Fi
+
+wifi_on() {   # 成功回傳 0，並把 IP 放在 $IP
+    ( cd "$KOR" && ./enable-wifi.sh ) >> "$RUN/wifi.log" 2>&1
+    ( cd "$KOR" && ./obtain-ip.sh ) >> "$RUN/wifi.log" 2>&1
+    IP=""
+    i=0
+    while [ $i -lt 30 ]; do
+        IP=$(ifconfig "$INTERFACE" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p')
+        [ -n "$IP" ] && return 0
+        sleep 1; i=$((i + 1))
+    done
+    return 1
+}
+
+wifi_off() {
+    ( cd "$KOR" && ./disable-wifi.sh ) >> "$RUN/wifi.log" 2>&1
+}
+
+# ---------------------------------------------------------------- 畫面
+
+show() {
+    [ -f "$1" ] || return
+    gunzip -c "$1" > /dev/fb0 2>/dev/null
+    "$FBINK" -q -f -s top=0,left=0,width=$SCREEN_W,height=$SCREEN_H
+    sleep 3   # 等電子紙刷完再睡 (Libra 的「等刷新完成」不可靠)
+}
+
+same_file() {
+    if command -v cmp >/dev/null 2>&1; then cmp -s "$1" "$2"
+    else [ "$(md5sum < "$1")" = "$(md5sum < "$2")" ]; fi
+}
+
+fetch() {   # 回傳 0=有新內容 1=失敗 2=內容沒變
+    wget -q -T 15 -O "$2.new" "$1" || { rm -f "$2.new"; return 1; }
+    if [ -f "$2" ] && same_file "$2.new" "$2"; then rm -f "$2.new"; return 2; fi
+    mv "$2.new" "$2"
+}
+
+battery() {
+    for b in "$SYS"/class/power_supply/*; do
+        [ "$(cat "$b/type" 2>/dev/null)" = Battery ] || continue
+        echo "$(cat "$b/capacity" 2>/dev/null)% $(cat "$b/status" 2>/dev/null)"; return
+    done
+    echo "-% -"
+}
+
+# 醒來一次要做的事：開 Wi-Fi、抓圖、有變才重畫、關 Wi-Fi、記錄
+DRAWN=0
+update() {
+    t0=$(date +%s)
+    if wifi_on; then
+        wifi="ok($IP)"
+        fetch "$URL_BASE/dashboard.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?
+        [ "$rc" = 1 ] && { sleep 3; fetch "$URL_BASE/dashboard.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?; }
+    else
+        wifi=FAIL; rc=1
+    fi
+    wifi_off
+    if [ "$rc" = 0 ] || [ "$DRAWN" = 0 ]; then show "$RUN/dashboard.raw.gz"; DRAWN=1; fi
+    case "$rc" in 0) f=new ;; 1) f=FAIL ;; 2) f=same ;; esac
+    secs=$(( $(date +%s) - t0 ))
+    log "update wake=$1 bat=$(battery) wifi=$wifi fetch=$f took=${secs}s"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') bat=$(battery | cut -d' ' -f1) $(battery | cut -d' ' -f2) mode=sleep wake=$1 wifi=$wifi fetch=$f took=${secs}s" >> "$DIR/battery.log"
+}
+
+# ---------------------------------------------------------------- 排程
+
+num() { echo "$1" | sed 's/^0*//; s/^$/0/'; }
+hm2min() { h=$(num "${1%%:*}"); m=$(num "${1##*:}"); echo $((h * 60 + m)); }
+NS=$(hm2min "$NIGHT_START"); NE=$(hm2min "$NIGHT_END")
+
+in_night() {   # in_night <一天中的第幾分鐘>
+    t=$(( $1 % 1440 ))
+    [ "$NS" = "$NE" ] && return 1
+    if [ "$NS" -gt "$NE" ]; then [ "$t" -ge "$NS" ] || [ "$t" -lt "$NE" ]
+    else [ "$t" -ge "$NS" ] && [ "$t" -lt "$NE" ]; fi
+}
+
+# 算出距離下次醒來還有幾秒 (對齊 WAKE_EVERY 的整數倍，跳過夜間)
+seconds_to_next() {
+    if [ "$TEST" = 1 ]; then echo "${TEST_INTERVAL:-60}"; return; fi
+    set -- $(date '+%H %M %S')
+    m=$(( $(num "$1") * 60 + $(num "$2") )); s=$(num "$3")
+    next=$(( (m / WAKE_EVERY + 1) * WAKE_EVERY ))
+    [ $(( (next - m) * 60 - s )) -lt 120 ] && next=$((next + WAKE_EVERY))   # 太近就跳下一個
+    i=0
+    while in_night "$next" && [ $i -lt 2000 ]; do next=$((next + WAKE_EVERY)); i=$((i + 1)); done
+    echo $(( (next - m) * 60 - s ))
+}
+
+# ---------------------------------------------------------------- 睡覺
+
+set_alarm() {   # set_alarm <幾秒後>
+    a="$SYS/class/rtc/rtc0/wakealarm"
+    if [ -w "$a" ]; then
+        echo 0 > "$a" 2>/dev/null
+        echo "+$1" > "$a" 2>/dev/null && [ -n "$(cat "$a" 2>/dev/null)" ] && return 0
+    fi
+    # 沒有 sysfs 介面時改用 KOReader 的 RTC 程式
+    ( cd "$KOR" && ./luajit -e "local r=require('ffi/rtc'); assert(r:setWakeupAlarm(os.time()+$1))" ) >> "$RUN/wifi.log" 2>&1
+}
+
+# 深度睡眠直到鬧鐘或電源鍵。成功睡著回傳 0；核心拒絕就回傳 1
+suspend_now() {
+    echo 1 > "$SYS/power/state-extended" 2>/dev/null
+    sleep 2
+    sync
+    echo mem > "$SYS/power/state" 2>/dev/null; ok=$?
+    echo 0 > "$SYS/power/state-extended" 2>/dev/null
+    return $ok
+}
+
+sleep_for() {   # sleep_for <秒>：睡到時間到，回傳 0 = 鬧鐘叫醒、1 = 被電源鍵提早叫醒
+    target=$(( $(date +%s) + $1 ))
+    tries=0
+    while [ "$(date +%s)" -lt $((target - 20)) ]; do
+        left=$(( target - $(date +%s) ))
+        if ! set_alarm "$left"; then
+            log "alarm FAILED, staying awake ${left}s instead"
+            sleep "$left"; return 0
+        fi
+        frontlight_off
+        rm -f "$RUN/armed"
+        if suspend_now; then
+            sleep 2; touch "$RUN/armed"   # 丟掉叫醒那一下，之後的電源鍵才算
+            [ "$(date +%s)" -lt $((target - 20)) ] && return 1
+            return 0
+        fi
+        tries=$((tries + 1))
+        log "suspend refused (try $tries)"
+        if [ $tries -ge 3 ]; then
+            log "suspend keeps failing, staying awake ${left}s instead"
+            touch "$RUN/armed"; sleep "$left"; return 0
+        fi
+        sleep 5
+    done
+    return 0
+}
+
+# 被電源鍵叫醒後：更新，然後等 AWAKE_WINDOW 秒，期間再按電源鍵 → 回 Kobo
+awake_window() {
+    : > "$RUN/cmd"
+    touch "$RUN/armed"
+    update manual
+    end=$(( $(date +%s) + AWAKE_WINDOW ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        grep -q power "$RUN/cmd" 2>/dev/null && leave "power button"
+        sleep 1
+    done
+    rm -f "$RUN/armed"
+}
+
+# ---------------------------------------------------------------- 主迴圈
+
+update start
+cycles=0
+while true; do
+    secs=$(seconds_to_next)
+    log "sleep ${secs}s"
+    if sleep_for "$secs"; then
+        log "woke: timer"
+        update timer
+    else
+        log "woke: power button"
+        awake_window
+    fi
+    cycles=$((cycles + 1))
+    [ "$TEST" = 1 ] && [ "$cycles" -ge "$TEST_CYCLES" ] && leave "test done"
+done

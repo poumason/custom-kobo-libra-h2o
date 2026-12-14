@@ -248,11 +248,28 @@ find $K/.kobo $K/.adds -name '._*' -delete
 | 看板診斷 | 直接在螢幕上顯示 URL / fbink / IP / 下載測試 / 執行狀態 |
 | 看板顯示測試 | 抓一次看板並寫進螢幕，詳細記錄在 `.adds/dashboard/fbink.txt` |
 | 看板按鍵測試(20秒) | 記錄按鍵代碼到 `.adds/dashboard/keys.log` |
+| 睡眠看板(省電) | 睡覺喚醒版，見下方「睡眠看板」 |
+| 睡眠看板測試(3分鐘) | 每 1 分鐘醒一次、醒 3 次後自動重開機回 Kobo，用來確認休眠和喚醒正常 |
 
 **電量紀錄（測續航）**：看板每次定時檢查（約 2 分鐘）會在 `.adds/dashboard/battery.log` 加一行，例如
 `2026-12-13 21:00:00 bat=87% Discharging wifi=up fetch=same`（`fetch`：`new` 有新內容、`same` 沒變、`FAIL` 抓不到）。
 充飽電後拔掉電源讓看板跑，沒電後接上電腦看這個檔就知道能撐多久、Wi-Fi 有沒有斷。「看板診斷」也會顯示最後 3 筆。
 檔案超過 300KB 會改名成 `battery.log.1`；不想記錄就把 `run.sh` 的 `BATTERY_LOG` 改成 `0`。
+
+### 睡眠看板（省電，拔電使用）
+
+一般版每 2 分鐘更新，但 Wi-Fi 和處理器一直開著，實測拔電約 **15%／小時（6～7 小時沒電）**。
+睡眠版改成「醒來 → 開 Wi-Fi 抓圖 → 畫到螢幕 → 關 Wi-Fi → 深度睡眠」，電子紙斷電後畫面還在，睡著時看板照樣看得到。
+
+- 需要 KOReader（借用它的 Wi-Fi 腳本和 fbink），`install-kobo.sh` 沒找到會提醒。
+- 跟 KOReader 一樣，執行時會關掉 Kobo 原本的介面。
+- 預設每 30 分鐘（整點、半點）醒來一次，23:30～06:00 不醒；在 `.adds/dashboard/sleep.sh` 開頭可改 `WAKE_EVERY`、`NIGHT_START`、`NIGHT_END`。
+- **回到 Kobo 原本介面**：按一下電源鍵叫醒 → 看板更新後 60 秒內再按一次電源鍵 → 重開機回 Kobo。
+- **卡住時**：長按電源鍵 10 秒以上強制關機，再開機就回到 Kobo 原本介面。
+- 每次醒來都會記到 `battery.log`（`mode=sleep wake=timer/manual took=幾秒`），詳細步驟記在 `sleep.log`；「看板診斷」會顯示 `sleep.log` 最後 5 筆。
+- 目前只顯示看板，不輪播照片。
+
+第一次請先跑「睡眠看板測試(3分鐘)」：螢幕應該更新一次，接著每分鐘左右醒來更新，3 次後 Kobo 自己重開機。接上電腦把 `sleep.log` 給我看就知道休眠、鬧鐘、Wi-Fi 是否都正常。
 
 ---
 

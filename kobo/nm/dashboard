@@ -7,3 +7,5 @@ menu_item:main:停止看板:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/dash
 menu_item:main:看板診斷:cmd_output:9000:/bin/sh /mnt/onboard/.adds/dashboard/diag.sh
 menu_item:main:看板顯示測試:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/dashboard/fbtest.sh
 menu_item:main:看板按鍵測試(20秒):cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/dashboard/keytest.sh
+menu_item:main:睡眠看板(省電):cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/dashboard/sleep.sh
+menu_item:main:睡眠看板測試(3分鐘):cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/dashboard/sleep.sh test

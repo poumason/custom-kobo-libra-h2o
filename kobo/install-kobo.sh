@@ -87,10 +87,13 @@ fi
 # ---- 5. 看板腳本
 echo "==> 安裝看板腳本（樹莓派 http://$PI_IP:$PORT）"
 mkdir -p "$K/.adds/dashboard" "$K/.adds/nm"
-for f in run.sh stop.sh diag.sh fbtest.sh keytest.sh; do
+for f in run.sh sleep.sh stop.sh diag.sh fbtest.sh keytest.sh; do
     cp "$SRC/dashboard/$f" "$K/.adds/dashboard/$f"
 done
-sed "s|^URL_BASE=.*|URL_BASE=\"http://$PI_IP:$PORT\"   # 樹莓派的 IP|" "$SRC/dashboard/run.sh" > "$K/.adds/dashboard/run.sh"
+for f in run.sh sleep.sh; do
+    sed "s|^URL_BASE=.*|URL_BASE=\"http://$PI_IP:$PORT\"   # 樹莓派的 IP|" "$SRC/dashboard/$f" > "$K/.adds/dashboard/$f"
+done
+[ -f "$K/.adds/koreader/enable-wifi.sh" ] || echo "!! 睡眠看板需要 KOReader（借用它的 Wi-Fi 腳本），請加 --koreader 安裝"
 cp "$SRC/nm/dashboard" "$K/.adds/nm/dashboard"
 rm -f "$K/.adds/dashboard/error.log"
 

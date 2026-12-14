@@ -9,3 +9,4 @@ if wget -q -T 6 -O /tmp/t.raw.gz "$URL/dashboard.raw.gz"; then echo "wget OK: $(
 [ -f /tmp/kobo-dashboard/main.pid ] && echo "running: $(cat /tmp/kobo-dashboard/main.pid)" || echo "not running"
 [ -f $D/error.log ] && echo "error.log: $(cat $D/error.log)"
 [ -f $D/battery.log ] && echo "battery.log 最後 3 筆:" && tail -n 3 $D/battery.log
+[ -f $D/sleep.log ] && echo "sleep.log 最後 5 筆:" && tail -n 5 $D/sleep.log
