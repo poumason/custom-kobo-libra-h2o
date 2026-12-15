@@ -14,6 +14,8 @@
 URL_BASE="http://192.168.1.50:8080"   # ← 樹莓派的 IP (install-kobo.sh 會自動替換)
 WAKE_EVERY=30                         # 幾分鐘醒來更新一次 (對齊整點/半點)
 # 作息：平日 (週一～五) 和假日 (週六、日) 各一套。時間格式 HH:MM，空格隔開可多段。
+#   ※ 以樹莓派 config.json 的 "sleep_schedule" 為準：Kobo 每次醒來會讀一次 (sleep-schedule.conf)，
+#     畫面右下角的「下次更新」也是樹莓派照同一份作息算的。這裡是抓不到時的預設值。
 #   *_SKIP   這些時段不醒來 (睡覺、人不在、樹莓派關機)。每一天各自算，不要跨午夜，用 00:00 和 24:00。
 #   *_WAKE   一定會醒來的時刻 (不受 SKIP 影響)，例如起床前、回到家後。
 #   其餘時間照 WAKE_EVERY 分鐘 (整點、半點) 醒來。SKIP 設成 "" = 整天都醒。
@@ -176,6 +178,22 @@ battery() {
     echo "-% -"
 }
 
+# 讀樹莓派給的作息。只認 KEY="數字、冒號、減號、空格" 這種行，其他一律忽略，不會當程式執行
+load_schedule() {
+    f="$RUN/schedule.conf"; [ -f "$f" ] || return 0
+    for k in WAKE_EVERY WEEKDAY_SKIP WEEKDAY_WAKE WEEKEND_SKIP WEEKEND_WAKE; do
+        grep -q "^$k=\"[0-9: -]*\"\$" "$f" || continue
+        v=$(sed -n "s/^$k=\"\([0-9: -]*\)\"\$/\1/p" "$f" | head -n 1)
+        case "$k" in
+            WAKE_EVERY) case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -ge 5 ] && WAKE_EVERY=$v ;; esac ;;
+            WEEKDAY_SKIP) WEEKDAY_SKIP=$v ;;
+            WEEKDAY_WAKE) WEEKDAY_WAKE=$v ;;
+            WEEKEND_SKIP) WEEKEND_SKIP=$v ;;
+            WEEKEND_WAKE) WEEKEND_WAKE=$v ;;
+        esac
+    done
+}
+
 # 抓圖失敗時找原因：閘道通不通、樹莓派通不通 (在 Wi-Fi 還開著的時候呼叫)
 diagnose() {
     PI_HOST=${URL_BASE#http://}; PI_HOST=${PI_HOST%%[:/]*}
@@ -192,8 +210,11 @@ update() {
     t0=$(date +%s)
     if wifi_on; then
         wifi="ok($IP)"
-        fetch "$URL_BASE/dashboard.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?
-        [ "$rc" = 1 ] && { sleep 3; fetch "$URL_BASE/dashboard.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?; }
+        fetch "$URL_BASE/dashboard-sleep.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?
+        [ "$rc" = 1 ] && { sleep 3; fetch "$URL_BASE/dashboard-sleep.raw.gz" "$RUN/dashboard.raw.gz"; rc=$?; }
+        if [ "$rc" != 1 ]; then   # 樹莓派連得上才順便讀作息 (失敗就沿用上次的)
+            fetch "$URL_BASE/sleep-schedule.conf" "$RUN/schedule.conf" >/dev/null 2>&1; load_schedule
+        fi
     else
         wifi=FAIL; rc=1
     fi

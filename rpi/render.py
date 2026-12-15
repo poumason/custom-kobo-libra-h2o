@@ -345,7 +345,7 @@ def draw_hourly(d, F, hours, now, y, M, W, count=6, step=2):
     return 235
 
 
-def render(cfg, weather, events, now, weather_err=None, cal_err=None):
+def render(cfg, weather, events, now, weather_err=None, cal_err=None, next_update=None):
     W, H = cfg.get("width", 1264), cfg.get("height", 1680)
     M = 64  # 左右邊界
     img = Image.new("L", (W, H), WHITE)
@@ -379,7 +379,7 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
         y += 215
 
         # ---- 逐時天氣
-        if cfg.get("show_hourly", True) and weather.get("hours"):
+        if cfg.get("show_hourly", False) and weather.get("hours"):
             d.line([M, y, W - M, y], fill=LIGHT, width=2)
             y += 22
             y += draw_hourly(d, F, weather["hours"], now, y, M, W,
@@ -449,8 +449,81 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
 
     # ---- 頁尾
     d.line([M, footer_y, W - M, footer_y], fill=LIGHT, width=2)
-    d.text((W - M, footer_y + 14), f"更新於 {now:%m/%d %H:%M}", font=F(30), fill=MID, anchor="ra")
+    foot = f"更新於 {now:%m/%d %H:%M}"
+    if next_update:
+        foot += f"　下次更新 {when_label(next_update, now)}"
+    d.text((W - M, footer_y + 14), foot, font=F(30), fill=MID, anchor="ra")
     return img
+
+
+# ---------------------------------------------------------------- 睡眠版的作息 (要跟 Kobo 的 sleep.sh 一致)
+
+# 預設值和 kobo/dashboard/sleep.sh 開頭一樣；在 config.json 的 "sleep_schedule" 裡改，
+# 樹莓派會把它輸出成 sleep-schedule.conf，Kobo 每次醒來都會讀，所以只要改這一個地方。
+SLEEP_SCHEDULE = {
+    "wake_every": 30,
+    "weekday_skip": "00:00-05:50 06:15-18:40 22:00-24:00",
+    "weekday_wake": "05:50 18:40",
+    "weekend_skip": "00:00-08:20 11:15-18:40 22:00-24:00",
+    "weekend_wake": "08:30 18:40",
+}
+
+
+def hm2min(hm):
+    h, m = hm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def in_windows(minute, windows):
+    for w in windows.split():
+        a, b = (hm2min(x) for x in w.split("-"))
+        if a == b:
+            continue
+        if (a > b and (minute >= a or minute < b)) or (a < b and a <= minute < b):
+            return True
+    return False
+
+
+def next_wake(t, sched):
+    """t 之後 Kobo 睡眠版第一次醒來的時間 (跟 sleep.sh 的 seconds_to_next 同一套規則)"""
+    best = None
+    every = int(sched["wake_every"])
+    for d in range(4):
+        day = (t + dt.timedelta(days=d)).date()
+        weekend = day.weekday() >= 5
+        skip = sched["weekend_skip" if weekend else "weekday_skip"]
+        wake = sched["weekend_wake" if weekend else "weekday_wake"]
+        base = dt.datetime.combine(day, dt.time(), tzinfo=t.tzinfo)
+        cands = [base + dt.timedelta(minutes=hm2min(w)) for w in wake.split()]
+        cands += [base + dt.timedelta(minutes=m) for m in range(0, 1440, every) if not in_windows(m, skip)]
+        for c in cands:
+            if c > t and (best is None or c < best):
+                best = c
+        if best is not None and best < base + dt.timedelta(days=1):
+            break
+    return best
+
+
+def displayed_next_update(now, sched):
+    """這張圖被 Kobo 抓到時，畫面上該寫的「下次更新」。
+    Kobo 醒來後約 1 分鐘內會抓圖，所以剛過的那次醒來 (90 秒內) 算「正在抓這張」，下次要再往後一次。"""
+    this_fetch = next_wake(now - dt.timedelta(seconds=90), sched)
+    return next_wake(this_fetch, sched) if this_fetch else None
+
+
+def when_label(t, now):
+    delta = (t.date() - now.date()).days
+    hm = f"{t:%H:%M}"
+    if delta <= 0:
+        return hm
+    if delta == 1:
+        return f"明天 {hm}"
+    return f"週{WEEKDAYS[t.weekday()]} {hm}"
+
+
+def schedule_conf(sched):
+    """輸出給 Kobo 讀的設定檔 (只有 KEY="值" 這種行，Kobo 端會逐行檢查，不會當程式執行)"""
+    return "".join(f'{k.upper()}="{sched[k]}"\n' for k in SLEEP_SCHEDULE)
 
 
 # ---------------------------------------------------------------- main
@@ -490,26 +563,55 @@ def main():
         except Exception as e:  # noqa: BLE001
             cal_err = str(e)
 
-    img = render(cfg, weather, events or [], now, weather_err, cal_err)
     out = cfg.get("output", os.path.join(HERE, "out", "dashboard.png"))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    # 內容 (頁尾的更新時間以外) 沒變就不覆寫，Kobo 會以為沒更新而不重畫、不閃屏。
-    # 但至少每 refresh_minutes 分鐘還是覆寫一次，讓頁尾時間不會停太久。
-    max_age = cfg.get("refresh_minutes", 30) * 60
+    out_dir = os.path.dirname(out)
+    os.makedirs(out_dir, exist_ok=True)
+    sched = {**SLEEP_SCHEDULE, **cfg.get("sleep_schedule", {})}
+    errs = (" (weather error: %s)" % weather_err if weather_err else "") + (
+        " (calendar error: %s)" % cal_err if cal_err else "")
+
+    # 一般版 (Kobo 介面還在，上方要留給狀態列) 和睡眠版 (介面關掉了，不用留；沒有時鐘所以加逐時天氣和下次更新)
+    nxt = displayed_next_update(now, sched)
+    variants = [
+        (out, {**cfg}, None),
+        (os.path.join(out_dir, "dashboard-sleep.png"),
+         {**cfg, "top_inset": cfg.get("sleep_top_inset", 20), "show_hourly": cfg.get("sleep_show_hourly", True)}, nxt),
+    ]
+    for path, vcfg, next_update in variants:
+        write_variant(path, vcfg, weather, events or [], now, weather_err, cal_err, next_update, errs)
+
+    # 給 Kobo 睡眠版讀的作息 (內容沒變就不動檔案)
+    conf_path = os.path.join(out_dir, "sleep-schedule.conf")
+    conf = schedule_conf(sched)
+    if not os.path.exists(conf_path) or open(conf_path, encoding="utf-8").read() != conf:
+        with open(conf_path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(conf)
+        os.replace(conf_path + ".tmp", conf_path)
+
+
+def write_variant(out, vcfg, weather, events, now, weather_err, cal_err, next_update, errs):
+    img = render(vcfg, weather, events, now, weather_err, cal_err, next_update)
     raw_path = os.path.splitext(out)[0] + ".raw.gz"
-    if ("--force" not in sys.argv and os.path.exists(raw_path)
+    sig_path = out + ".sig"
+    sig = when_label(next_update, now) if next_update else ""
+    old_sig = open(sig_path, encoding="utf-8").read() if os.path.exists(sig_path) else ""
+    # 內容 (頁尾以外) 和「下次更新」都沒變就不覆寫，Kobo 會以為沒更新而不重畫、不閃屏。
+    # 但至少每 refresh_minutes 分鐘還是覆寫一次，讓頁尾時間不會停太久。
+    max_age = vcfg.get("refresh_minutes", 30) * 60
+    if ("--force" not in sys.argv and os.path.exists(raw_path) and sig == old_sig
             and dt.datetime.now().timestamp() - os.path.getmtime(out) < max_age
-            and same_content(img, out, cfg.get("height", 1680) - FOOTER_H)):
+            and same_content(img, out, vcfg.get("height", 1680) - FOOTER_H)):
         print(f"unchanged {out}")
         return
     tmp = out + ".tmp"
     img.save(tmp, format="PNG")
     os.replace(tmp, out)  # 原子替換，Kobo 不會抓到寫一半的檔
-    # Kobo 用的原始 framebuffer 版本 (dashboard.raw.gz)
+    # Kobo 用的原始 framebuffer 版本 (*.raw.gz)
     from fbraw import write_raw_gz
-    write_raw_gz(img, raw_path, cfg.get("fb_line_length", 5120))
-    print(f"wrote {out}" + (f" (weather error: {weather_err})" if weather_err else "")
-          + (f" (calendar error: {cal_err})" if cal_err else ""))
+    write_raw_gz(img, raw_path, vcfg.get("fb_line_length", 5120))
+    with open(sig_path, "w", encoding="utf-8") as fh:
+        fh.write(sig)
+    print(f"wrote {out}{errs}")
 
 
 if __name__ == "__main__":
