@@ -13,8 +13,15 @@
 
 URL_BASE="http://192.168.1.50:8080"   # ← 樹莓派的 IP (install-kobo.sh 會自動替換)
 WAKE_EVERY=30                         # 幾分鐘醒來更新一次 (對齊整點/半點)
-NIGHT_START="23:30"                   # 這段時間不醒來，直接睡到 NIGHT_END
-NIGHT_END="06:00"                     # 兩個設一樣 = 整天都照 WAKE_EVERY 醒
+# 作息：平日 (週一～五) 和假日 (週六、日) 各一套。時間格式 HH:MM，空格隔開可多段。
+#   *_SKIP   這些時段不醒來 (睡覺、人不在、樹莓派關機)。每一天各自算，不要跨午夜，用 00:00 和 24:00。
+#   *_WAKE   一定會醒來的時刻 (不受 SKIP 影響)，例如起床前、回到家後。
+#   其餘時間照 WAKE_EVERY 分鐘 (整點、半點) 醒來。SKIP 設成 "" = 整天都醒。
+#   預設：睡覺 22:00～05:50；平日 06:10 出門、18:30 回家；假日 08:30 起床、11:00 出門。
+WEEKDAY_SKIP="00:00-05:50 06:15-18:40 22:00-24:00"
+WEEKDAY_WAKE="05:50 18:40"            # 起床前更新一次；回到家、樹莓派開機後更新
+WEEKEND_SKIP="00:00-08:20 11:15-18:40 22:00-24:00"
+WEEKEND_WAKE="08:30 18:40"
 AWAKE_WINDOW=60                       # 用電源鍵叫醒後，保持清醒幾秒等你再按一次 (= 回 Kobo)
 KEY_POWER=116                         # 電源鍵代碼 (KEY_POWER)
 
@@ -49,7 +56,7 @@ echo $$ > "$RUN/main.pid"
 
 # 超過 300KB 就換檔
 [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 300000 ] && mv "$LOG" "$LOG.1"
-log "==== start (test=$TEST) WAKE_EVERY=$WAKE_EVERY NIGHT=$NIGHT_START-$NIGHT_END"
+log "==== start (test=$TEST) WAKE_EVERY=$WAKE_EVERY weekday_skip=[$WEEKDAY_SKIP] weekday_wake=[$WEEKDAY_WAKE] weekend_skip=[$WEEKEND_SKIP] weekend_wake=[$WEEKEND_WAKE]"
 
 # ---- KOReader 的 Wi-Fi 腳本需要的環境變數 (跟 koreader.sh 一樣從 Nickel / udevd 拿)
 env_from() {   # env_from <程式名> <變數 regex>：從該程式的環境變數裡抓出來 export
@@ -114,7 +121,8 @@ listen() {
         set -- $(dd if="$dev" bs=16 count=1 2>/dev/null | od -An -tu2)
         [ $# -ge 7 ] || { sleep 1; continue; }
         [ "$5" = 1 ] && [ "$6" = "$KEY_POWER" ] && [ "$7" = 1 ] || continue
-        [ -f "$RUN/armed" ] && echo power >> "$RUN/cmd"
+        if [ -f "$RUN/armed" ]; then echo power >> "$RUN/cmd"; log "key power (counts)"
+        else log "key power (ignored: not armed)"; fi
     done
 }
 : > "$RUN/cmd"
@@ -155,7 +163,7 @@ same_file() {
 }
 
 fetch() {   # 回傳 0=有新內容 1=失敗 2=內容沒變
-    wget -q -T 15 -O "$2.new" "$1" || { rm -f "$2.new"; return 1; }
+    wget -q -T 8 -O "$2.new" "$1" || { rm -f "$2.new"; return 1; }
     if [ -f "$2" ] && same_file "$2.new" "$2"; then rm -f "$2.new"; return 2; fi
     mv "$2.new" "$2"
 }
@@ -166,6 +174,16 @@ battery() {
         echo "$(cat "$b/capacity" 2>/dev/null)% $(cat "$b/status" 2>/dev/null)"; return
     done
     echo "-% -"
+}
+
+# 抓圖失敗時找原因：閘道通不通、樹莓派通不通 (在 Wi-Fi 還開著的時候呼叫)
+diagnose() {
+    PI_HOST=${URL_BASE#http://}; PI_HOST=${PI_HOST%%[:/]*}
+    GW=$(route -n 2>/dev/null | awk '$1 == "0.0.0.0" { print $2; exit }')
+    gw=-; pi=-
+    if [ -n "$GW" ]; then ping -c 1 -w 3 "$GW" >/dev/null 2>&1 && gw=ok || gw=FAIL; fi
+    ping -c 1 -w 3 "$PI_HOST" >/dev/null 2>&1 && pi=ok || pi=FAIL
+    echo "gw=${GW:--}:$gw pi=$PI_HOST:$pi"
 }
 
 # 醒來一次要做的事：開 Wi-Fi、抓圖、有變才重畫、關 Wi-Fi、記錄
@@ -179,12 +197,14 @@ update() {
     else
         wifi=FAIL; rc=1
     fi
+    why=""
+    [ "$rc" = 1 ] && [ "$wifi" != FAIL ] && why=" $(diagnose)"
     wifi_off
     # 有新內容、第一次、或被電源鍵叫醒 (重畫一次 = 告訴你「可以再按電源鍵回 Kobo 了」)
     if [ "$rc" = 0 ] || [ "$DRAWN" = 0 ] || [ "$1" = manual ]; then show "$RUN/dashboard.raw.gz"; DRAWN=1; fi
     case "$rc" in 0) f=new ;; 1) f=FAIL ;; 2) f=same ;; esac
     secs=$(( $(date +%s) - t0 ))
-    log "update wake=$1 bat=$(battery) wifi=$wifi fetch=$f took=${secs}s"
+    log "update wake=$1 bat=$(battery) wifi=$wifi fetch=$f took=${secs}s$why"
     echo "$(date '+%Y-%m-%d %H:%M:%S') bat=$(battery | cut -d' ' -f1) $(battery | cut -d' ' -f2) mode=sleep wake=$1 wifi=$wifi fetch=$f took=${secs}s" >> "$DIR/battery.log"
 }
 
@@ -192,25 +212,50 @@ update() {
 
 num() { echo "$1" | sed 's/^0*//; s/^$/0/'; }
 hm2min() { h=$(num "${1%%:*}"); m=$(num "${1##*:}"); echo $((h * 60 + m)); }
-NS=$(hm2min "$NIGHT_START"); NE=$(hm2min "$NIGHT_END")
-
-in_night() {   # in_night <一天中的第幾分鐘>
+in_skip() {   # in_skip <一天中的第幾分鐘> <時段清單>：落在任何一段就回傳 0
     t=$(( $1 % 1440 ))
-    [ "$NS" = "$NE" ] && return 1
-    if [ "$NS" -gt "$NE" ]; then [ "$t" -ge "$NS" ] || [ "$t" -lt "$NE" ]
-    else [ "$t" -ge "$NS" ] && [ "$t" -lt "$NE" ]; fi
+    for w in $2; do
+        ws=$(hm2min "${w%-*}"); we=$(hm2min "${w#*-}")
+        [ "$ws" = "$we" ] && continue
+        if [ "$ws" -gt "$we" ]; then
+            { [ "$t" -ge "$ws" ] || [ "$t" -lt "$we" ]; } && return 0
+        else
+            { [ "$t" -ge "$ws" ] && [ "$t" -lt "$we" ]; } && return 0
+        fi
+    done
+    return 1
 }
 
-# 算出距離下次醒來還有幾秒 (對齊 WAKE_EVERY 的整數倍，跳過夜間)
+# 算出距離下次醒來還有幾秒：取「指定時刻」和「每 WAKE_EVERY 分鐘且不在 SKIP 內」中最早的一個
+# (至少 2 分鐘以後；往後最多看 3 天，所以隔天、跨週末都算得到)
 seconds_to_next() {
     if [ "$TEST" = 1 ]; then echo "${TEST_INTERVAL:-60}"; return; fi
     set -- $(date '+%H %M %S')
-    m=$(( $(num "$1") * 60 + $(num "$2") )); s=$(num "$3")
-    next=$(( (m / WAKE_EVERY + 1) * WAKE_EVERY ))
-    [ $(( (next - m) * 60 - s )) -lt 120 ] && next=$((next + WAKE_EVERY))   # 太近就跳下一個
-    i=0
-    while in_night "$next" && [ $i -lt 2000 ]; do next=$((next + WAKE_EVERY)); i=$((i + 1)); done
-    echo $(( (next - m) * 60 - s ))
+    now=$(( ( $(num "$1") * 60 + $(num "$2") ) * 60 + $(num "$3") ))   # 今天已過幾秒
+    wd=$(date '+%u')                                                   # 1=週一 … 7=週日
+    best=""
+    d=0
+    while [ $d -le 3 ]; do
+        if [ $(( (wd + d - 1) % 7 + 1 )) -ge 6 ]; then skip=$WEEKEND_SKIP; wake=$WEEKEND_WAKE
+        else skip=$WEEKDAY_SKIP; wake=$WEEKDAY_WAKE; fi
+        base=$(( d * 86400 - now ))                  # 這一天 00:00 距離現在幾秒
+        for w in $wake; do
+            c=$(( base + $(hm2min "$w") * 60 ))
+            [ "$c" -ge 120 ] && { [ -z "$best" ] || [ "$c" -lt "$best" ]; } && best=$c
+        done
+        k=0
+        while [ $(( k * WAKE_EVERY )) -lt 1440 ]; do
+            m=$(( k * WAKE_EVERY )); c=$(( base + m * 60 ))
+            if [ "$c" -ge 120 ] && ! in_skip "$m" "$skip"; then
+                { [ -z "$best" ] || [ "$c" -lt "$best" ]; } && best=$c
+                break
+            fi
+            k=$((k + 1))
+        done
+        [ -n "$best" ] && [ "$best" -lt $(( (d + 1) * 86400 - now )) ] && break   # 今天(或這一天)已經有答案
+        d=$((d + 1))
+    done
+    echo "${best:-1800}"
 }
 
 # ---------------------------------------------------------------- 睡覺
@@ -264,11 +309,12 @@ sleep_for() {   # sleep_for <秒>：睡到時間到，回傳 0 = 鬧鐘叫醒、
 
 # 被電源鍵叫醒後：更新，然後等 AWAKE_WINDOW 秒，期間再按電源鍵 → 回 Kobo
 awake_window() {
-    : > "$RUN/cmd"
-    touch "$RUN/armed"
+    rm -f "$RUN/armed"          # 更新做完之前按的電源鍵不算，避免不小心重開機
     # 先閃一下目前的畫面，讓你知道已經醒了 (接著連網更新要十幾秒)
     "$FBINK" -q -f -s top=0,left=0,width=$SCREEN_W,height=$SCREEN_H
     update manual
+    : > "$RUN/cmd"
+    touch "$RUN/armed"          # 從這一刻起 (畫面第二次閃完)，再按電源鍵 = 回 Kobo
     end=$(( $(date +%s) + AWAKE_WINDOW ))
     while [ "$(date +%s)" -lt "$end" ]; do
         grep -q power "$RUN/cmd" 2>/dev/null && leave "power button pressed again"

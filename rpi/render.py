@@ -53,13 +53,24 @@ def fetch_weather(cfg):
     q = urllib.parse.urlencode({
         "latitude": cfg["latitude"],
         "longitude": cfg["longitude"],
-        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code",
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day",
+        "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "timezone": cfg["timezone"],
         "forecast_days": 5,
     })
     data = json.loads(http_get("https://api.open-meteo.com/v1/forecast?" + q))
     cur, d = data["current"], data["daily"]
+    hours = []
+    h = data.get("hourly") or {}
+    for i, t in enumerate(h.get("time", [])):
+        hours.append({
+            "time": dt.datetime.fromisoformat(t),   # 當地時間，沒有時區
+            "code": h["weather_code"][i],
+            "temp": h["temperature_2m"][i],
+            "rain": h["precipitation_probability"][i],
+            "is_day": h["is_day"][i],
+        })
     days = []
     for i in range(len(d["time"])):
         days.append({
@@ -74,6 +85,8 @@ def fetch_weather(cfg):
         "feels": cur["apparent_temperature"],
         "humidity": cur["relative_humidity_2m"],
         "code": cur["weather_code"],
+        "is_day": cur.get("is_day", 1),
+        "hours": hours,
         "days": days,
     }
 
@@ -187,6 +200,20 @@ def mock_data(tz, now):
         ],
     }
 
+    import math
+    hours = []
+    codes = [3, 3, 3, 2, 2, 61, 61, 61, 80, 3, 3, 2, 2, 1, 0, 0, 1, 2, 3, 3, 61, 61, 3, 3]
+    for i in range(72):
+        t = dt.datetime.combine(today, dt.time()) + dt.timedelta(hours=i)
+        hr = t.hour
+        hours.append({
+            "time": t, "code": codes[hr], "is_day": 1 if 6 <= hr < 18 else 0,
+            "temp": 18 + 4 * math.sin((hr - 9) / 24 * 2 * math.pi) + (i // 24),
+            "rain": [10, 10, 10, 20, 20, 60, 70, 70, 50, 30, 20, 20, 20, 10, 0, 0, 10, 20, 30, 30, 60, 70, 40, 30][hr],
+        })
+    weather["hours"] = hours
+    weather["is_day"] = 1 if 6 <= now.hour < 18 else 0
+
     def at(days, h, m=0):
         return dt.datetime.combine(today + dt.timedelta(days=days), dt.time(h, m), tz)
 
@@ -255,8 +282,19 @@ def draw_icon(d, kind, cx, cy, s):
         d.rounded_rectangle([x - r * 1.45 + w, y + w, x + r * 1.3 - w, y + r * 0.65 - w],
                             radius=max(1, min(r * 0.3 - w, inner_h / 2 - 1)), fill=fill)
 
+    def moon(x, y, r):
+        d.ellipse([x - r, y - r, x + r, y + r], fill=BLACK)
+        r2 = r * 0.82   # 蓋掉一塊，剩下月牙
+        ox, oy = x + r * 0.5, y - r * 0.28
+        d.ellipse([ox - r2, oy - r2, ox + r2, oy + r2], fill=WHITE)
+
     if kind == "sun":
         sun(cx, cy, s * 0.5)
+    elif kind == "moon":
+        moon(cx, cy, s * 0.5)
+    elif kind == "partly_night":
+        moon(cx + s * 0.3, cy - s * 0.3, s * 0.34)
+        cloud(cx - s * 0.1, cy + s * 0.15, s * 0.55)
     elif kind == "partly":
         sun(cx + s * 0.35, cy - s * 0.35, s * 0.35)
         cloud(cx - s * 0.1, cy + s * 0.15, s * 0.55)
@@ -281,6 +319,32 @@ def draw_icon(d, kind, cx, cy, s):
                 d.line([x + s * 0.08, base, x - s * 0.08, base + s * 0.35], fill=BLACK, width=w)
 
 
+def icon_kind(code, is_day=1):
+    """WMO 代碼 -> 圖示；晚上的晴天用月亮"""
+    kind = WMO.get(code, ("—", "cloud"))[1]
+    if not is_day:
+        kind = {"sun": "moon", "partly": "partly_night"}.get(kind, kind)
+    return kind
+
+
+def draw_hourly(d, F, hours, now, y, M, W, count=6, step=2):
+    """逐時天氣：從下一個整點開始，每 step 小時一格，共 count 格。隔天的時間前面加「明」。回傳高度"""
+    start = now.replace(minute=0, second=0, microsecond=0, tzinfo=None) + dt.timedelta(hours=1)
+    sel = [h for h in hours if h["time"] >= start][::step][:count]
+    if not sel:
+        return 0
+    col_w = (W - 2 * M) / len(sel)
+    for i, h in enumerate(sel):
+        cx = M + col_w * i + col_w / 2
+        t = h["time"]
+        label = f"{'明 ' if t.date() != now.date() else ''}{t.hour:02d}時"
+        d.text((cx, y), label, font=F(36, True), fill=BLACK, anchor="ma")
+        draw_icon(d, icon_kind(h["code"], h["is_day"]), cx, y + 92, 46)
+        d.text((cx, y + 142), f"{round(h['temp'])}°", font=F(42, True), fill=BLACK, anchor="ma")
+        d.text((cx, y + 192), f"{h['rain']}%" if h["rain"] is not None else "", font=F(30), fill=MID, anchor="ma")
+    return 235
+
+
 def render(cfg, weather, events, now, weather_err=None, cal_err=None):
     W, H = cfg.get("width", 1264), cfg.get("height", 1680)
     M = 64  # 左右邊界
@@ -299,20 +363,29 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
     y += 150
     d.line([M, y, W - M, y], fill=BLACK, width=4)
 
-    # ---- 目前天氣
-    y += 36
+    # ---- 目前天氣 (睡眠版看板沒有時鐘，這裡是「更新當下」的天氣)
+    y += 30
     if weather:
-        desc, kind = WMO.get(weather["code"], ("—", "cloud"))
-        draw_icon(d, kind, M + 115, y + 120, 140)
+        desc, _ = WMO.get(weather["code"], ("—", "cloud"))
+        draw_icon(d, icon_kind(weather["code"], weather.get("is_day", 1)), M + 100, y + 92, 120)
         temp = f"{round(weather['temp'])}°"
-        d.text((M + 300, y - 10), temp, font=F(190, True), fill=BLACK)
-        tx = M + 300 + F(190, True).getlength(temp) + 36
-        d.text((tx, y + 30), desc, font=F(64, True), fill=BLACK)
+        d.text((M + 270, y - 22), temp, font=F(160, True), fill=BLACK)
+        tx = M + 270 + F(160, True).getlength(temp) + 32
+        d.text((tx, y + 10), desc, font=F(58, True), fill=BLACK)
         today = weather["days"][0]
-        d.text((tx, y + 120), f"{round(today['min'])}° / {round(today['max'])}°", font=F(44), fill=DARK)
-        d.text((tx, y + 180), f"體感 {round(weather['feels'])}°  濕度 {weather['humidity']}%  降雨 {today['rain']}%",
-               font=F(36), fill=DARK)
-        y += 290
+        d.text((tx, y + 88), f"{round(today['min'])}° / {round(today['max'])}°   降雨 {today['rain']}%",
+               font=F(40), fill=DARK)
+        d.text((tx, y + 140), f"體感 {round(weather['feels'])}°   濕度 {weather['humidity']}%", font=F(34), fill=DARK)
+        y += 215
+
+        # ---- 逐時天氣
+        if cfg.get("show_hourly", True) and weather.get("hours"):
+            d.line([M, y, W - M, y], fill=LIGHT, width=2)
+            y += 22
+            y += draw_hourly(d, F, weather["hours"], now, y, M, W,
+                             cfg.get("hourly_count", 6), cfg.get("hourly_step", 2))
+            d.line([M, y, W - M, y], fill=LIGHT, width=2)
+            y += 22
 
         # ---- 未來四天
         days = weather["days"][1:5]
@@ -322,13 +395,13 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None):
             dd = day["date"]
             label = "明天" if i == 0 else f"週{WEEKDAYS[dd.weekday()]}"
             d.text((cx, y), label, font=F(40, True), fill=BLACK, anchor="ma")
-            draw_icon(d, WMO.get(day["code"], ("", "cloud"))[1], cx, y + 120, 60)
-            d.text((cx, y + 180), WMO.get(day["code"], ("—", ""))[0], font=F(34), fill=DARK, anchor="ma")
-            d.text((cx, y + 228), f"{round(day['min'])}°–{round(day['max'])}°", font=F(38, True), fill=BLACK,
+            draw_icon(d, icon_kind(day["code"]), cx, y + 100, 54)
+            d.text((cx, y + 152), WMO.get(day["code"], ("—", ""))[0], font=F(32), fill=DARK, anchor="ma")
+            d.text((cx, y + 196), f"{round(day['min'])}°–{round(day['max'])}°", font=F(36, True), fill=BLACK,
                    anchor="ma")
-            d.text((cx, y + 278), f"降雨 {day['rain']}%" if day["rain"] is not None else "", font=F(32), fill=MID,
+            d.text((cx, y + 240), f"降雨 {day['rain']}%" if day["rain"] is not None else "", font=F(30), fill=MID,
                    anchor="ma")
-        y += 340
+        y += 285
     else:
         d.text((M, y), f"天氣資料取得失敗：{weather_err or ''}"[:60], font=F(36), fill=DARK)
         y += 80
