@@ -5,7 +5,7 @@
 #   電子紙斷電後畫面還在，所以睡著時看板照樣看得到。
 #
 #   執行時會關掉 Kobo 原本的介面 (Nickel)，跟 KOReader 一樣。
-#   回到 Kobo 原本介面：按電源鍵叫醒 → 看板更新後，AWAKE_WINDOW 秒內再按一次電源鍵 → 重開機回 Kobo。
+#   回到 Kobo 原本介面：按電源鍵 → 螢幕閃一下 (醒了) → 更新完再閃一次 → AWAKE_WINDOW 秒內再按一次電源鍵 → 重開機回 Kobo。
 #   卡住時：長按電源鍵 10 秒以上強制關機，再開機就回到 Kobo 原本介面。
 #
 #   sleep.sh        正常模式
@@ -180,7 +180,8 @@ update() {
         wifi=FAIL; rc=1
     fi
     wifi_off
-    if [ "$rc" = 0 ] || [ "$DRAWN" = 0 ]; then show "$RUN/dashboard.raw.gz"; DRAWN=1; fi
+    # 有新內容、第一次、或被電源鍵叫醒 (重畫一次 = 告訴你「可以再按電源鍵回 Kobo 了」)
+    if [ "$rc" = 0 ] || [ "$DRAWN" = 0 ] || [ "$1" = manual ]; then show "$RUN/dashboard.raw.gz"; DRAWN=1; fi
     case "$rc" in 0) f=new ;; 1) f=FAIL ;; 2) f=same ;; esac
     secs=$(( $(date +%s) - t0 ))
     log "update wake=$1 bat=$(battery) wifi=$wifi fetch=$f took=${secs}s"
@@ -265,10 +266,12 @@ sleep_for() {   # sleep_for <秒>：睡到時間到，回傳 0 = 鬧鐘叫醒、
 awake_window() {
     : > "$RUN/cmd"
     touch "$RUN/armed"
+    # 先閃一下目前的畫面，讓你知道已經醒了 (接著連網更新要十幾秒)
+    "$FBINK" -q -f -s top=0,left=0,width=$SCREEN_W,height=$SCREEN_H
     update manual
     end=$(( $(date +%s) + AWAKE_WINDOW ))
     while [ "$(date +%s)" -lt "$end" ]; do
-        grep -q power "$RUN/cmd" 2>/dev/null && leave "power button"
+        grep -q power "$RUN/cmd" 2>/dev/null && leave "power button pressed again"
         sleep 1
     done
     rm -f "$RUN/armed"

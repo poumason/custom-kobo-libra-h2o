@@ -264,7 +264,7 @@ find $K/.kobo $K/.adds -name '._*' -delete
 - 需要 KOReader（借用它的 Wi-Fi 腳本和 fbink），`install-kobo.sh` 沒找到會提醒。
 - 跟 KOReader 一樣，執行時會關掉 Kobo 原本的介面。
 - 預設每 30 分鐘（整點、半點）醒來一次，23:30～06:00 不醒；在 `.adds/dashboard/sleep.sh` 開頭可改 `WAKE_EVERY`、`NIGHT_START`、`NIGHT_END`。
-- **回到 Kobo 原本介面**：按一下電源鍵叫醒 → 看板更新後 60 秒內再按一次電源鍵 → 重開機回 Kobo。
+- **回到 Kobo 原本介面**：按一下電源鍵 → 螢幕馬上閃一下（醒了）→ 十幾秒後連網更新完再閃一次 → 60 秒內再按一下電源鍵 → 重開機回 Kobo。
 - **卡住時**：長按電源鍵 10 秒以上強制關機，再開機就回到 Kobo 原本介面。
 - 每次醒來都會記到 `battery.log`（`mode=sleep wake=timer/manual took=幾秒`），詳細步驟記在 `sleep.log`；「看板診斷」會顯示 `sleep.log` 最後 5 筆。
 - 目前只顯示看板，不輪播照片。
