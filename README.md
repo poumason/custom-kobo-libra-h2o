@@ -143,7 +143,7 @@ nano ~/kobo-dashboard/config.json
 | `fb_line_length` | Kobo framebuffer 每行 bytes，Libra H2O 是 5120 |
 | `top_inset` | 看板上方留白（px，預設 90），避開 Kobo 系統狀態列；日期還是被遮就調大 |
 | `sleep_top_inset` | 睡眠版圖片上方留白（預設 20）。睡眠版會關掉 Kobo 原本介面，沒有狀態列，所以不用像一般版留 90 |
-| `sleep_landscape` | 睡眠版橫放：`"left"`（預設）、`"right"`，或 `false`（維持直放）。值是「把 Kobo 從直放轉成橫放時，原本的上緣轉到哪一邊」：上緣轉到左邊（逆時針轉 90 度）用 `"left"`，轉到右邊用 `"right"`。畫面上下顛倒了就換另一個值，樹莓派 2 分鐘內重畫，Kobo 下次醒來就會換 |
+| `sleep_landscape` | 睡眠版橫放：`"right"`（預設）、`"left"`，或 `false`（維持直放）。值是「把 Kobo 從直放轉成橫放時，原本的上緣轉到哪一邊」：上緣轉到左邊（逆時針轉 90 度）用 `"left"`，轉到右邊用 `"right"`。畫面上下顛倒了就換另一個值，樹莓派 2 分鐘內重畫，Kobo 下次醒來就會換 |
 | `landscape_hourly_count` | 橫式的逐時天氣格數（預設 8，每格間隔 `hourly_step` 小時） |
 | `sleep_show_hourly` | 睡眠版是否顯示逐時天氣（預設 `true`）。睡眠版沒有時鐘，改看「從下一個整點起」的天氣；一般版用 `show_hourly`（預設 `false`，因為一般版有狀態列的時鐘） |
 | `hourly_count` / `hourly_step` | 逐時天氣的格數（預設 6）和每格間隔小時數（預設 2）；跨到隔天的時間前面會加「明」，晚上用月亮圖示 |

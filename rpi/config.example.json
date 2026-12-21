@@ -21,7 +21,7 @@
   "photo_contrast": 1.15,
   "fb_line_length": 5120,
   "refresh_minutes": 30,
-  "sleep_landscape": "left",
+  "sleep_landscape": "right",
   "sleep_schedule": {
     "wake_every": 30,
     "weekday_skip": "00:00-05:50 06:15-18:40 22:00-24:00",

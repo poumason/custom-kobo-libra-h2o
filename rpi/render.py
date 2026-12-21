@@ -700,7 +700,7 @@ def main():
         (os.path.join(out_dir, "dashboard-sleep.png"),
          {**cfg, "top_inset": cfg.get("sleep_top_inset", 20), "show_hourly": cfg.get("sleep_show_hourly", True),
           # 橫放：直放時的上緣轉到哪一邊 ("left" / "right")；false = 直放
-          "landscape": cfg.get("sleep_landscape", "left")}, nxt),
+          "landscape": cfg.get("sleep_landscape", "right")}, nxt),
     ]
     for path, vcfg, next_update in variants:
         write_variant(path, vcfg, weather, events or [], now, weather_err, cal_err, next_update, errs)
