@@ -57,7 +57,7 @@ def fetch_weather(cfg):
         "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "timezone": cfg["timezone"],
-        "forecast_days": 5,
+        "forecast_days": 6,   # 今天 + 後面 5 天 (直式只用 4 天，橫式用 5 天)
     })
     data = json.loads(http_get("https://api.open-meteo.com/v1/forecast?" + q))
     cur, d = data["current"], data["daily"]
@@ -196,7 +196,7 @@ def mock_data(tz, now):
         "days": [
             {"date": today + dt.timedelta(days=i), "code": c, "max": mx, "min": mn, "rain": r}
             for i, (c, mx, mn, r) in enumerate([(2, 21, 15, 10), (61, 19, 14, 70), (3, 18, 13, 30),
-                                                (0, 22, 14, 0), (95, 20, 16, 80)])
+                                                (0, 22, 14, 0), (95, 20, 16, 80), (1, 23, 16, 20)])
         ],
     }
 
@@ -327,7 +327,7 @@ def icon_kind(code, is_day=1):
     return kind
 
 
-def draw_hourly(d, F, hours, now, y, M, W, count=6, step=2):
+def draw_hourly(d, F, hours, now, y, M, W, count=6, step=2, label_f=36):
     """逐時天氣：從下一個整點開始，每 step 小時一格，共 count 格。隔天的時間前面加「明」。回傳高度"""
     start = now.replace(minute=0, second=0, microsecond=0, tzinfo=None) + dt.timedelta(hours=1)
     sel = [h for h in hours if h["time"] >= start][::step][:count]
@@ -338,11 +338,50 @@ def draw_hourly(d, F, hours, now, y, M, W, count=6, step=2):
         cx = M + col_w * i + col_w / 2
         t = h["time"]
         label = f"{'明 ' if t.date() != now.date() else ''}{t.hour:02d}時"
-        d.text((cx, y), label, font=F(36, True), fill=BLACK, anchor="ma")
+        d.text((cx, y), label, font=F(label_f, True), fill=BLACK, anchor="ma")
         draw_icon(d, icon_kind(h["code"], h["is_day"]), cx, y + 92, 46)
         d.text((cx, y + 142), f"{round(h['temp'])}°", font=F(42, True), fill=BLACK, anchor="ma")
         d.text((cx, y + 192), f"{h['rain']}%" if h["rain"] is not None else "", font=F(30), fill=MID, anchor="ma")
     return 235
+
+
+def draw_events(d, F, cfg, events, now, x0, x1, y, y_limit, compact=False):
+    """行事曆：依日期分組，每組一個「今天/明天/…」標題。放不下就寫「還有更多行程」。
+    compact=True 是橫式的窄欄：時間和標題字小一點、不顯示行事曆名稱。"""
+    if compact:
+        time_f, chip_w, chip_f, title_dx, title_f, row_h, show_tag = 36, 104, 28, 134, 38, 60, False
+    else:
+        time_f, chip_w, chip_f, title_dx, title_f, row_h, show_tag = 42, 150, 32, 180, 42, 66, True
+    cur_day = None
+    for ev in events:
+        day = ev["start"].date()
+        if ev["all_day"] and day < now.date():
+            day = now.date()  # 跨日全天行程
+        need = (78 if day != cur_day else 0) + row_h
+        if y + need > y_limit:
+            d.text((x0, y), "⋯ 還有更多行程", font=F(34), fill=MID)
+            break
+        if day != cur_day:
+            cur_day = day
+            delta = (day - now.date()).days
+            rel = {0: "今天", 1: "明天", 2: "後天"}.get(delta, f"週{WEEKDAYS[day.weekday()]}")
+            y += 10
+            d.text((x0, y), f"{rel}", font=F(46, True), fill=BLACK)
+            d.text((x0 + F(46, True).getlength(rel) + 20, y + 10), f"{day.month}/{day.day}",
+                   font=F(36), fill=MID)
+            y += 68
+        if ev["all_day"]:
+            d.rounded_rectangle([x0, y + 6, x0 + chip_w, y + 6 + (chip_f + 14)], radius=10, fill=BLACK)
+            d.text((x0 + chip_w / 2, y + 6 + (chip_f + 14) / 2), "全天", font=F(chip_f, True), fill=WHITE, anchor="mm")
+        else:
+            d.text((x0, y), ev["start"].strftime("%H:%M"), font=F(time_f, True), fill=BLACK)
+        tag = f"  [{ev['cal']}]" if show_tag and ev["cal"] and cfg.get("show_calendar_name", True) else ""
+        title_x = x0 + title_dx
+        avail = x1 - title_x - F(32).getlength(tag)
+        d.text((title_x, y), fit(ev["title"], F(title_f), avail), font=F(title_f), fill=BLACK)
+        if tag:
+            d.text((x1, y + 10), tag.strip(), font=F(32), fill=MID, anchor="ra")
+        y += row_h
 
 
 def render(cfg, weather, events, now, weather_err=None, cal_err=None, next_update=None):
@@ -416,36 +455,7 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None, next_updat
     elif not events:
         d.text((M, y + 20), "接下來沒有行程", font=F(48), fill=MID)
     else:
-        cur_day = None
-        for ev in events:
-            day = ev["start"].date()
-            if ev["all_day"] and day < now.date():
-                day = now.date()  # 跨日全天行程
-            need = (78 if day != cur_day else 0) + 66
-            if y + need > footer_y - 50:
-                d.text((M, y), "⋯ 還有更多行程", font=F(34), fill=MID)
-                break
-            if day != cur_day:
-                cur_day = day
-                delta = (day - now.date()).days
-                rel = {0: "今天", 1: "明天", 2: "後天"}.get(delta, f"週{WEEKDAYS[day.weekday()]}")
-                y += 10
-                d.text((M, y), f"{rel}", font=F(46, True), fill=BLACK)
-                d.text((M + F(46, True).getlength(rel) + 20, y + 10), f"{day.month}/{day.day}",
-                       font=F(36), fill=MID)
-                y += 68
-            if ev["all_day"]:
-                d.rounded_rectangle([M, y + 6, M + 150, y + 52], radius=10, fill=BLACK)
-                d.text((M + 75, y + 29), "全天", font=F(32, True), fill=WHITE, anchor="mm")
-            else:
-                d.text((M, y), ev["start"].strftime("%H:%M"), font=F(42, True), fill=BLACK)
-            tag = f"  [{ev['cal']}]" if ev["cal"] and cfg.get("show_calendar_name", True) else ""
-            title_x = M + 180
-            avail = W - M - title_x - F(32).getlength(tag)
-            d.text((title_x, y), fit(ev["title"], F(42), avail), font=F(42), fill=BLACK)
-            if tag:
-                d.text((W - M, y + 10), tag.strip(), font=F(32), fill=MID, anchor="ra")
-            y += 66
+        draw_events(d, F, cfg, events, now, M, W - M, y, footer_y - 50)
 
     # ---- 頁尾
     d.line([M, footer_y, W - M, footer_y], fill=LIGHT, width=2)
@@ -454,6 +464,115 @@ def render(cfg, weather, events, now, weather_err=None, cal_err=None, next_updat
         foot += f"　下次更新 {when_label(next_update, now)}"
     d.text((W - M, footer_y + 14), foot, font=F(30), fill=MID, anchor="ra")
     return img
+
+
+LAND_W, LAND_H = 1680, 1264      # 橫放時的畫面大小 (Libra H2O 直式 1264x1680 轉 90 度)
+LAND_LEFT_W = 1000               # 左欄 (天氣) 寬度；右欄 (行程) 約 490
+
+
+def land_header_h(cfg):
+    """橫式標頭 (含分隔線) 的底部 y；更新時間在標頭右上，比對內容有沒有變時要排除這一塊"""
+    return 40 + cfg.get("top_inset", 20) + 130
+
+
+def render_landscape(cfg, weather, events, now, weather_err=None, cal_err=None, next_update=None):
+    """橫式版面：左邊約六成是天氣 (現在、逐時、後幾天)，右邊是窄的行程欄。
+    沒有頁尾：「更新於 / 下次更新」放在標頭右上角。"""
+    W, H = LAND_W, LAND_H
+    M = 64
+    img = Image.new("L", (W, H), WHITE)
+    d = ImageDraw.Draw(img)
+    F = Fonts(cfg)
+    LW = LAND_LEFT_W
+    RX0, RX1 = M + LW + 64, W - M     # 右欄 (行程)
+
+    # ---- 標頭：日期　星期　地點　……　更新於 / 下次更新
+    y = 40 + cfg.get("top_inset", 20)
+    date_txt = f"{now.month}月{now.day}日"
+    d.text((M, y), date_txt, font=F(84, True), fill=BLACK)
+    x = M + F(84, True).getlength(date_txt) + 48
+    wd = f"星期{WEEKDAYS[now.weekday()]}"
+    d.text((x, y + 34), wd, font=F(44), fill=DARK)
+    x += F(44).getlength(wd) + 48
+    loc = cfg.get("location_name", "")
+    if loc:
+        d.text((x, y + 42), loc, font=F(38), fill=MID)
+    upd = f"更新於 {now:%m/%d %H:%M}"
+    if next_update:
+        upd += f"　下次更新 {when_label(next_update, now)}"
+    d.text((W - M, y + 46), upd, font=F(32), fill=MID, anchor="ra")
+    y_h = land_header_h(cfg)
+    d.line([M, y_h, W - M, y_h], fill=BLACK, width=4)
+
+    bottom = H - 50
+    top = y_h + 30
+    # 右欄和左欄中間的直線
+    d.line([M + LW + 32, top - 6, M + LW + 32, bottom], fill=LIGHT, width=2)
+
+    # ---- 右欄：行程
+    if cal_err:
+        d.text((RX0, top), fit(f"行事曆取得失敗：{cal_err}", F(34), RX1 - RX0), font=F(34), fill=DARK)
+    elif not events:
+        d.text((RX0, top + 10), "接下來沒有行程", font=F(44), fill=MID)
+    else:
+        draw_events(d, F, cfg, events, now, RX0, RX1, top, bottom, compact=True)
+
+    # ---- 左欄：天氣
+    if not weather:
+        d.text((M, top), f"天氣資料取得失敗：{weather_err or ''}"[:60], font=F(36), fill=DARK)
+        return img
+    today = weather["days"][0]
+    desc, _ = WMO.get(weather["code"], ("—", "cloud"))
+    h_cur, h_hour, h_day = 215, 235, 310
+    show_hourly = cfg.get("show_hourly", True) and weather.get("hours")
+    blocks = h_cur + (h_hour if show_hourly else 0) + h_day
+    gaps = 2 if show_hourly else 1
+    g = max(36, (bottom - top - blocks) / (gaps + 0.5))
+
+    # 現在天氣
+    y = top
+    draw_icon(d, icon_kind(weather["code"], weather.get("is_day", 1)), M + 96, y + 100, 120)
+    temp = f"{round(weather['temp'])}°"
+    d.text((M + 250, y - 16), temp, font=F(150, True), fill=BLACK)
+    tx = M + 250 + F(150, True).getlength(temp) + 40
+    d.text((tx, y + 4), desc, font=F(56, True), fill=BLACK)
+    d.text((tx, y + 76), f"{round(today['min'])}° / {round(today['max'])}°", font=F(42), fill=DARK)
+    d.text((tx, y + 130), f"降雨 {today['rain']}%　濕度 {weather['humidity']}%", font=F(34), fill=DARK)
+    d.text((tx, y + 174), f"體感 {round(weather['feels'])}°", font=F(34), fill=DARK)
+    y += h_cur
+
+    # 逐時天氣
+    if show_hourly:
+        y += g / 2
+        d.line([M, y, M + LW, y], fill=LIGHT, width=2)
+        y += g / 2
+        draw_hourly(d, F, weather["hours"], now, y, M, LW + 2 * M, cfg.get("landscape_hourly_count", 8),
+                    cfg.get("hourly_step", 2), label_f=28)
+        y += h_hour
+
+    # 後幾天
+    y += g / 2
+    d.line([M, y, M + LW, y], fill=LIGHT, width=2)
+    y += g / 2 + 6
+    days = weather["days"][1:6]
+    col_w = LW / max(1, len(days))
+    for i, day in enumerate(days):
+        cx = M + col_w * i + col_w / 2
+        label = "明天" if i == 0 else f"週{WEEKDAYS[day['date'].weekday()]}"
+        d.text((cx, y), label, font=F(42, True), fill=BLACK, anchor="ma")
+        draw_icon(d, icon_kind(day["code"]), cx, y + 118, 62)
+        d.text((cx, y + 180), WMO.get(day["code"], ("—", ""))[0], font=F(32), fill=DARK, anchor="ma")
+        d.text((cx, y + 226), f"{round(day['min'])}–{round(day['max'])}°", font=F(40, True), fill=BLACK, anchor="ma")
+        d.text((cx, y + 276), f"降雨 {day['rain']}%" if day["rain"] is not None else "", font=F(30), fill=MID,
+               anchor="ma")
+    return img
+
+
+def fb_rotate(img, landscape):
+    """橫式圖轉成螢幕 (直式 framebuffer) 的方向。
+    landscape="left"：直放時的上緣轉到左邊 (裝置逆時針轉 90 度) -> 內容順時針轉 90 度寫進螢幕；
+    landscape="right"：上緣轉到右邊 -> 逆時針轉 90 度。"""
+    return img.rotate(-90 if landscape == "left" else 90, expand=True)
 
 
 # ---------------------------------------------------------------- 睡眠版的作息 (要跟 Kobo 的 sleep.sh 一致)
@@ -528,8 +647,8 @@ def schedule_conf(sched):
 
 # ---------------------------------------------------------------- main
 
-def same_content(img, path, footer_y):
-    """跟上一張比，頁尾以上 (footer_y 之前) 是否完全一樣"""
+def same_content(img, path, footer_y, ignore=None):
+    """跟上一張比，頁尾以上 (footer_y 之前) 是否完全一樣。ignore=(x0,y0,x1,y1) 這一塊不比 (橫式標頭右上的更新時間)"""
     try:
         with Image.open(path) as old:
             old = old.convert("L")
@@ -538,7 +657,11 @@ def same_content(img, path, footer_y):
     if old.size != img.size:
         return False
     box = (0, 0, img.width, footer_y)
-    return ImageChops.difference(old.crop(box), img.crop(box)).getbbox() is None
+    a, b = old.crop(box), img.crop(box)
+    if ignore:
+        for im in (a, b):
+            ImageDraw.Draw(im).rectangle(ignore, fill=WHITE)
+    return ImageChops.difference(a, b).getbbox() is None
 
 
 def main():
@@ -575,7 +698,9 @@ def main():
     variants = [
         (out, {**cfg}, None),
         (os.path.join(out_dir, "dashboard-sleep.png"),
-         {**cfg, "top_inset": cfg.get("sleep_top_inset", 20), "show_hourly": cfg.get("sleep_show_hourly", True)}, nxt),
+         {**cfg, "top_inset": cfg.get("sleep_top_inset", 20), "show_hourly": cfg.get("sleep_show_hourly", True),
+          # 橫放：直放時的上緣轉到哪一邊 ("left" / "right")；false = 直放
+          "landscape": cfg.get("sleep_landscape", "left")}, nxt),
     ]
     for path, vcfg, next_update in variants:
         write_variant(path, vcfg, weather, events or [], now, weather_err, cal_err, next_update, errs)
@@ -590,25 +715,32 @@ def main():
 
 
 def write_variant(out, vcfg, weather, events, now, weather_err, cal_err, next_update, errs):
-    img = render(vcfg, weather, events, now, weather_err, cal_err, next_update)
+    land = vcfg.get("landscape") if vcfg.get("landscape") in ("left", "right") else None
+    if land:
+        img = render_landscape(vcfg, weather, events, now, weather_err, cal_err, next_update)
+        # 比對時排除標頭右上的更新時間；整張 (沒有頁尾) 都要比
+        same_args = (img.height, (img.width // 2, 0, img.width, land_header_h(vcfg) - 4))
+    else:
+        img = render(vcfg, weather, events, now, weather_err, cal_err, next_update)
+        same_args = (vcfg.get("height", 1680) - FOOTER_H, None)
     raw_path = os.path.splitext(out)[0] + ".raw.gz"
     sig_path = out + ".sig"
-    sig = when_label(next_update, now) if next_update else ""
+    sig = (when_label(next_update, now) if next_update else "") + ("|" + land if land else "")
     old_sig = open(sig_path, encoding="utf-8").read() if os.path.exists(sig_path) else ""
-    # 內容 (頁尾以外) 和「下次更新」都沒變就不覆寫，Kobo 會以為沒更新而不重畫、不閃屏。
-    # 但至少每 refresh_minutes 分鐘還是覆寫一次，讓頁尾時間不會停太久。
+    # 內容 (頁尾/更新時間以外) 和「下次更新」都沒變就不覆寫，Kobo 會以為沒更新而不重畫、不閃屏。
+    # 但至少每 refresh_minutes 分鐘還是覆寫一次，讓更新時間不會停太久。
     max_age = vcfg.get("refresh_minutes", 30) * 60
     if ("--force" not in sys.argv and os.path.exists(raw_path) and sig == old_sig
             and dt.datetime.now().timestamp() - os.path.getmtime(out) < max_age
-            and same_content(img, out, vcfg.get("height", 1680) - FOOTER_H)):
+            and same_content(img, out, *same_args)):
         print(f"unchanged {out}")
         return
     tmp = out + ".tmp"
-    img.save(tmp, format="PNG")
+    img.save(tmp, format="PNG")      # 預覽 PNG 保持「看起來正的」(橫式就是橫的)
     os.replace(tmp, out)  # 原子替換，Kobo 不會抓到寫一半的檔
-    # Kobo 用的原始 framebuffer 版本 (*.raw.gz)
+    # Kobo 用的原始 framebuffer 版本 (*.raw.gz)：螢幕是直式的，橫式圖要先轉 90 度
     from fbraw import write_raw_gz
-    write_raw_gz(img, raw_path, vcfg.get("fb_line_length", 5120))
+    write_raw_gz(fb_rotate(img, land) if land else img, raw_path, vcfg.get("fb_line_length", 5120))
     with open(sig_path, "w", encoding="utf-8") as fh:
         fh.write(sig)
     print(f"wrote {out}{errs}")
