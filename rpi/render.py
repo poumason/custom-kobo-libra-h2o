@@ -142,7 +142,9 @@ def fetch_events(cfg, tz, now):
     import recurring_ical_events
 
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + dt.timedelta(days=cfg.get("days_ahead", 7))
+    # 各版面要看幾天不同 (橫式睡眠版比較寬)，這裡先抓最長的，畫的時候再依版面截斷
+    days = max(cfg.get("days_ahead", 7), cfg.get("sleep_days_ahead", 14))
+    end = start + dt.timedelta(days=days)
     events, errors, seen = [], [], set()
     for label, cal in ical_sources(cfg, start, end):
         if isinstance(cal, Exception):
@@ -703,7 +705,10 @@ def main():
           "landscape": cfg.get("sleep_landscape", "right")}, nxt),
     ]
     for path, vcfg, next_update in variants:
-        write_variant(path, vcfg, weather, events or [], now, weather_err, cal_err, next_update, errs)
+        horizon = now.replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(
+            days=vcfg.get("sleep_days_ahead", 14) if next_update is not None else vcfg.get("days_ahead", 7))
+        shown = [e for e in events or [] if e["start"] < horizon]
+        write_variant(path, vcfg, weather, shown, now, weather_err, cal_err, next_update, errs)
 
     # 給 Kobo 睡眠版讀的作息 (內容沒變就不動檔案)
     conf_path = os.path.join(out_dir, "sleep-schedule.conf")

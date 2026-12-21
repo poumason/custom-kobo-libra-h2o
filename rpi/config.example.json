@@ -4,6 +4,7 @@
   "longitude": 121.5654,
   "timezone": "Asia/Taipei",
   "days_ahead": 7,
+  "sleep_days_ahead": 14,
   "show_calendar_name": true,
   "caldav": {
     "url": "https://caldav.icloud.com",

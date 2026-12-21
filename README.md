@@ -133,7 +133,8 @@ nano ~/kobo-dashboard/config.json
 | `location_name` / `latitude` / `longitude` | 地名與座標（Google 地圖右鍵第一行就是座標） |
 | `calendars` | 每筆 `{"name": "家庭", "url": "webcal://..."}` 或 `{"name": "家人", "caldav": "家人"}`，`name` 會顯示在行程右側 |
 | `caldav` | CalDAV 帳號：`url`（iCloud 是 `https://caldav.icloud.com`）、`username`、`password`（App 專用密碼） |
-| `days_ahead` | 顯示幾天內的行程（預設 7） |
+| `days_ahead` | 一般版顯示幾天內的行程（預設 7） |
+| `sleep_days_ahead` | 睡眠版顯示幾天內的行程（預設 14） |
 | `show_calendar_name` | 是否顯示 `[家庭]` 標籤 |
 | `photo_mode` | `fill` 裁切填滿 / `fit` 完整顯示加邊 |
 | `photo_background` | `fit` 模式的邊框顏色，0 黑、255 白 |
